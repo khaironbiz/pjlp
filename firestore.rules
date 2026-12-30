@@ -1,0 +1,42 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+    function hasRole(roles) {
+      return isSignedIn() && userDoc().active == true && userDoc().role in roles;
+    }
+    function canAccessUnit(unitId) {
+      return hasRole(['admin', 'manajemen'])
+        || (isSignedIn() && userDoc().active == true && unitId in userDoc().units);
+    }
+
+    match /users/{uid} {
+      allow read: if isSignedIn() && (request.auth.uid == uid || hasRole(['admin', 'karu', 'manajemen']));
+      allow write: if hasRole(['admin']);
+    }
+
+    match /shift_reports/{reportId} {
+      allow read: if canAccessUnit(resource.data.unitId);
+      allow create: if hasRole(['supervisor', 'karu', 'admin'])
+        && canAccessUnit(request.resource.data.unitId)
+        && request.resource.data.supervisor.uid == request.auth.uid;
+      allow update: if hasRole(['admin'])
+        || (hasRole(['karu']) && canAccessUnit(resource.data.unitId))
+        || (hasRole(['supervisor'])
+            && canAccessUnit(resource.data.unitId)
+            && resource.data.supervisor.uid == request.auth.uid
+            && resource.data.validation.locked == false);
+      allow delete: if hasRole(['admin']);
+    }
+
+    match /unit_configs/{unitId} {
+      allow read: if isSignedIn();
+      allow write: if hasRole(['admin']);
+    }
+  }
+}

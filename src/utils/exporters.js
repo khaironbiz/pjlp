@@ -1,0 +1,207 @@
+import { formatDateID, formatPct, getMonthNameID } from './format.js';
+import { computeReportMetrics } from './kpi.js';
+
+export function buildWhatsAppText(report) {
+  const m = computeReportMetrics(report);
+  const lines = [
+    `*LAPORAN SUPERVISOR SHIFT — ${report.unit || report.unitId}*`,
+    `Tanggal: ${formatDateID(report.date)} | Shift: ${report.shift}`,
+    `Waktu Lapor: ${report.reportTime || '-'} | Supervisor: ${report.supervisor?.name || '-'}`,
+    '',
+    '*A. KONDISI UMUM*',
+    `- Kebersihan: ${report.conditions?.cleanliness || '-'}`,
+    `- Fasilitas: ${report.conditions?.facility || '-'}`,
+    `- Keamanan: ${report.conditions?.security || '-'}`,
+    '',
+    '*B. KEPATUHAN SDM*',
+    `- Total SDM: ${m.totalSDM} orang`,
+    `- Grooming Rapi: ${m.totalRapi}/${m.totalSDM} (${formatPct(m.pctRapi)})`,
+    `- Atribut Lengkap: ${m.totalLengkap}/${m.totalSDM} (${formatPct(m.pctLengkap)})`
+  ];
+
+  for (const row of report.sdm || []) {
+    const notePart = row.note ? ` | Ket: ${row.note}` : '';
+    lines.push(`  • ${row.label}: ${row.total} org (Rapi ${row.rapi}, Lengkap ${row.lengkap})${notePart}`);
+  }
+
+  lines.push(
+    '',
+    '*C. BRIEFING SHIFT*',
+    `- Hadir Tepat Waktu: ${m.hadir} (${formatPct(m.pctBriefing)}) | Terlambat: ${m.terlambat} | Absen: ${m.absen}`,
+    `- Status Kecocokan: ${m.briefingMatch ? 'Cocok' : 'Cek ulang'}`
+  );
+  if (report.briefing?.note) {
+    lines.push(`- Catatan: ${report.briefing.note}`);
+  }
+
+  const issueChecks = (report.checklist || []).filter((c) => c.status !== 'Baik');
+  lines.push('', '*D. CEKLIS KRITIS*');
+  if (issueChecks.length === 0) {
+    lines.push('- Seluruh item ceklis kritis dalam kondisi Baik.');
+  } else {
+    for (const c of issueChecks) {
+      lines.push(`- ${c.label}: ${c.status}${c.note ? ` (${c.note})` : ''}`);
+    }
+  }
+
+  lines.push('', `*E. TEMUAN / KOMPLAIN (${m.totalFindings} total, ${m.openFindings} belum selesai)*`);
+  if (!report.findings || report.findings.length === 0) {
+    lines.push('- Nihil.');
+  } else {
+    report.findings.forEach((f, idx) => {
+      lines.push(
+        `${idx + 1}. [${f.time || '-'}] ${f.category} (${f.status}) — ${f.detail} | Tindak lanjut: ${f.action || '-'} | PIC: ${f.pic || '-'}`
+      );
+    });
+  }
+
+  lines.push('', '*F. HANDOVER SHIFT BERIKUTNYA*', report.handover || '-');
+  return lines.join('\n');
+}
+
+export async function copyToClipboard(text) {
+  if (navigator.clipboard && window.isSecureContext) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fallback di bawah
+    }
+  }
+  const textarea = document.createElement('textarea');
+  textarea.value = text;
+  textarea.style.position = 'fixed';
+  textarea.style.opacity = '0';
+  document.body.appendChild(textarea);
+  textarea.focus();
+  textarea.select();
+  let ok = false;
+  try {
+    ok = document.execCommand('copy');
+  } catch {
+    ok = false;
+  }
+  document.body.removeChild(textarea);
+  return ok;
+}
+
+function csvEscape(val) {
+  const s = val === null || val === undefined ? '' : String(val);
+  if (/[",\r\n]/.test(s)) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+}
+
+function triggerCsvDownload(filename, rows) {
+  const csvContent = '\uFEFF' + rows.map((r) => r.map(csvEscape).join(',')).join('\r\n');
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+export function downloadReportCsv(report) {
+  const m = computeReportMetrics(report);
+  const rows = [
+    ['LAPORAN SUPERVISOR SHIFT', report.unit || report.unitId],
+    ['Tanggal', report.date, 'Shift', report.shift, 'Waktu Lapor', report.reportTime || '-'],
+    ['Supervisor', report.supervisor?.name || '-', 'NIP', report.supervisor?.nip || '-'],
+    ['Kebersihan', report.conditions?.cleanliness || '-', 'Fasilitas', report.conditions?.facility || '-', 'Keamanan', report.conditions?.security || '-'],
+    [],
+    ['Kategori SDM', 'Total', 'Rapi', 'Tidak Rapi', 'Lengkap', 'Tidak Lengkap', 'Keterangan']
+  ];
+  for (const row of report.sdm || []) {
+    rows.push([
+      row.label,
+      row.total,
+      row.rapi,
+      row.total - row.rapi,
+      row.lengkap,
+      row.total - row.lengkap,
+      row.note || ''
+    ]);
+  }
+  rows.push(['TOTAL', m.totalSDM, m.totalRapi, m.tidakRapi, m.totalLengkap, m.tidakLengkap, `Rapi ${formatPct(m.pctRapi)} | Lengkap ${formatPct(m.pctLengkap)}`]);
+  rows.push([]);
+  rows.push(['Briefing Hadir', m.hadir, 'Terlambat', m.terlambat, 'Absen', m.absen, `Tepat Waktu ${formatPct(m.pctBriefing)}`]);
+  rows.push([]);
+  rows.push(['Ceklis Kritis', 'Status', 'Catatan']);
+  for (const c of report.checklist || []) {
+    rows.push([c.label, c.status, c.note || '']);
+  }
+  rows.push([]);
+  rows.push(['Waktu', 'Kategori Temuan', 'Kronologi (Tanpa PII)', 'Tindak Lanjut', 'Status', 'PIC']);
+  for (const f of report.findings || []) {
+    rows.push([f.time || '', f.category || '', f.detail || '', f.action || '', f.status || '', f.pic || '']);
+  }
+  rows.push([]);
+  rows.push(['Handover', report.handover || '']);
+
+  const fname = `laporan-shift_${report.unitId || 'unit'}_${report.date || 'tgl'}_${report.shiftCode || 'S'}.csv`;
+  triggerCsvDownload(fname, rows);
+}
+
+export function downloadReportsListCsv(reports, filename = 'riwayat-laporan-shift.csv') {
+  const rows = [
+    [
+      'Tanggal',
+      'Shift',
+      'Ruangan',
+      'Supervisor',
+      'Total SDM',
+      '% Grooming Rapi',
+      '% Atribut Lengkap',
+      '% Briefing Tepat Waktu',
+      'Total Temuan',
+      'Temuan Terbuka',
+      'Status Kunci',
+      'Handover'
+    ]
+  ];
+  for (const r of reports || []) {
+    const m = computeReportMetrics(r);
+    rows.push([
+      r.date,
+      r.shift,
+      r.unit || r.unitId,
+      r.supervisor?.name || '-',
+      m.totalSDM,
+      formatPct(m.pctRapi),
+      formatPct(m.pctLengkap),
+      formatPct(m.pctBriefing),
+      m.totalFindings,
+      m.openFindings,
+      r.validation?.locked ? 'Terkunci / Disetujui' : 'Terbuka',
+      r.handover || ''
+    ]);
+  }
+  triggerCsvDownload(filename, rows);
+}
+
+export function downloadYearlyRecapCsv(monthlyRows, year, unitLabel) {
+  const rows = [
+    [`REKAP TAHUNAN ${year} — ${unitLabel}`],
+    [],
+    ['Bulan', 'Total Shift', 'Total SDM', '% Grooming Rapi', '% Atribut Lengkap', '% Briefing Tepat Waktu', 'Total Temuan', 'Temuan Closed', 'Temuan Terbuka']
+  ];
+  for (const m of monthlyRows) {
+    rows.push([
+      getMonthNameID(m.month),
+      m.totalShifts,
+      m.sumTotalSDM,
+      formatPct(m.pctRapi),
+      formatPct(m.pctLengkap),
+      formatPct(m.pctBriefing),
+      m.totalFindings,
+      m.closedFindings,
+      m.openFindings
+    ]);
+  }
+  triggerCsvDownload(`rekap-tahunan_${year}_${unitLabel.replace(/\s+/g, '-').toLowerCase()}.csv`, rows);
+}
