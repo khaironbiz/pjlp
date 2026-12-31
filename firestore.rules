@@ -154,6 +154,13 @@ service cloud.firestore {
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['assignments', 'updatedAt', 'serverUpdatedAt']));
     }
 
+    match /user_documents/{uid} {
+      // KTP (Base64 terkompresi), NPWP, dan metadata berkas hanya dapat diakses oleh pemilik akun atau Admin
+      allow read: if (isSignedIn() && request.auth.uid == uid) || hasRole(['admin']);
+      allow create, update: if (isSignedIn() && request.auth.uid == uid) || hasRole(['admin']);
+      allow delete: if hasRole(['admin']);
+    }
+
     match /files/{fileId} {
       allow read: if isActiveUser();
       allow create: if isActiveUser()

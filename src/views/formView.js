@@ -1,3 +1,4 @@
+import { confirmDialog } from '../utils/dialog.js';
 import {
   DEFAULT_SHIFT_SCHEDULES,
   SHIFT_INPUT_GRACE_HOURS,
@@ -1628,8 +1629,15 @@ export function renderFormView(container, state, callbacks) {
   });
 
   // Wire Actions
-  container.querySelector('#btn-reset-form')?.addEventListener('click', () => {
-    if (!confirm('Reset seluruh isian form ke kosong?')) return;
+  container.querySelector('#btn-reset-form')?.addEventListener('click', async () => {
+    const okReset = await confirmDialog({
+      title: 'Reset Form?',
+      text: 'Reset seluruh isian form ke kosong?',
+      confirmText: 'Ya, Reset',
+      icon: 'warning',
+      danger: true
+    });
+    if (!okReset) return;
     clearLocalDraft(currentUser?.uid);
     const currentUnitCfg = allowedUnits.find((u) => u.unitId === report.unitId) || allowedUnits[0];
     const fresh = createEmptyReport(currentUnitCfg, currentUser, shiftSchedules);
@@ -1651,9 +1659,19 @@ export function renderFormView(container, state, callbacks) {
     const btn = e.currentTarget;
     const warnings = checkSdmAnomalyWarnings(report.sdm);
     if (warnings.length > 0) {
-      const proceed = confirm(
-        `Perhatian:\n- ${warnings.join('\n- ')}\n\nTetap simpan laporan tanpa melengkapi keterangan anomali?`
-      );
+      const proceed = await confirmDialog({
+        title: 'Perhatian Anomali SDM',
+        html: `
+          <div class="text-left text-sm space-y-2">
+            <ul class="list-disc pl-5 text-xs text-slate-700 space-y-0.5">
+              ${warnings.map((w) => `<li>${escapeHtml(w)}</li>`).join('')}
+            </ul>
+            <p class="text-xs text-slate-600">Tetap simpan laporan tanpa melengkapi keterangan anomali?</p>
+          </div>
+        `,
+        confirmText: 'Tetap Simpan',
+        icon: 'warning'
+      });
       if (!proceed) return;
     }
 

@@ -14,6 +14,7 @@ import {
   canViewAllSupervisors,
   userHasAnyRole
 } from '../services/authService.js';
+import { confirmDialog } from '../utils/dialog.js';
 import { ROSTER_ROLES } from '../services/roleService.js';
 import {
   deleteRosterDate,
@@ -748,11 +749,14 @@ export function renderRosterView(container, state, callbacks) {
     });
 
     bodyEl.querySelector('#rst-delete')?.addEventListener('click', async () => {
-      if (
-        !confirm(
-          `Hapus jadwal Roster ${roleMeta.label} tanggal ${formatDateID(viewState.editDate)}?`
-        )
-      ) {
+      const okDelete = await confirmDialog({
+        title: 'Hapus Jadwal Roster?',
+        text: `Hapus jadwal Roster ${roleMeta.label} tanggal ${formatDateID(viewState.editDate)}?`,
+        confirmText: 'Ya, Hapus',
+        icon: 'warning',
+        danger: true
+      });
+      if (!okDelete) {
         return;
       }
       try {

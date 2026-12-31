@@ -50,6 +50,7 @@ import {
   normalizeShiftSlots,
   restoreRostersMap
 } from '../services/rosterService.js';
+import { confirmDialog } from '../utils/dialog.js';
 import {
   buildMissingReminderWhatsAppText,
   copyToClipboard,
@@ -970,7 +971,14 @@ export function renderAdminView(container, state, callbacks) {
         const target = usersList.find((u) => u.uid === btn.dataset.uid);
         if (!target) return;
         const label = target.displayName || target.email || target.username;
-        if (!confirm(`Hapus akses pengguna "${label}"?`)) return;
+        const okDelUser = await confirmDialog({
+          title: 'Hapus Pengguna?',
+          text: `Hapus akses pengguna "${label}"?`,
+          confirmText: 'Ya, Hapus',
+          icon: 'warning',
+          danger: true
+        });
+        if (!okDelUser) return;
         try {
           await deleteUserProfile(target, currentUser);
           await recordAuditLog(
@@ -1592,7 +1600,14 @@ export function renderAdminView(container, state, callbacks) {
           );
           return;
         }
-        if (!confirm(`Hapus role kustom "${roleId}" secara permanen?`)) return;
+        const okDelRole = await confirmDialog({
+          title: 'Hapus Role Kustom?',
+          text: `Hapus role kustom "${roleId}" secara permanen?`,
+          confirmText: 'Ya, Hapus',
+          icon: 'warning',
+          danger: true
+        });
+        if (!okDelRole) return;
         try {
           await deleteRoleConfig(roleId);
           await recordAuditLog({ action: 'DELETE_ROLE', target: roleId }, currentUser);
@@ -2114,11 +2129,26 @@ export function renderAdminView(container, state, callbacks) {
           : Object.keys(parsed.shift_rosters).length
         : 0;
 
-      if (
-        !confirm(
-          `Pulihkan data dari "${file.name}"?\n\nIsi backup:\n- ${cntRoles} role\n- ${cntInsts} instalasi\n- ${cntUnits} ruangan\n- ${cntReports} laporan shift\n- ${cntRosters} tanggal roster\n- Pengaturan jam jaga & pengumuman (jika ada)\n\nData dengan ID sama akan digabung/diperbarui (merge).`
-        )
-      ) {
+      const okRestore = await confirmDialog({
+        title: 'Pulihkan Data Backup?',
+        html: `
+          <div class="text-left text-sm space-y-1.5">
+            <p>Pulihkan data dari <strong>${escapeHtml(file.name)}</strong>?</p>
+            <ul class="list-disc pl-5 text-xs text-slate-600 space-y-0.5">
+              <li>${cntRoles} role</li>
+              <li>${cntInsts} instalasi</li>
+              <li>${cntUnits} ruangan</li>
+              <li>${cntReports} laporan shift</li>
+              <li>${cntRosters} tanggal roster</li>
+              <li>Pengaturan jam jaga &amp; pengumuman (jika ada)</li>
+            </ul>
+            <p class="text-xs text-slate-500 pt-1">Data dengan ID sama akan digabung/diperbarui (merge).</p>
+          </div>
+        `,
+        confirmText: 'Ya, Pulihkan',
+        icon: 'warning'
+      });
+      if (!okRestore) {
         resultBox.classList.add('hidden');
         e.target.value = '';
         return;

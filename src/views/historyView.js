@@ -15,6 +15,7 @@ import {
   setReportLockStatus
 } from '../services/reportService.js';
 import { getMonthlyRosters } from '../services/rosterService.js';
+import { confirmDialog } from '../utils/dialog.js';
 import { downloadReportsListCsv } from '../utils/exporters.js';
 import {
   MONTH_NAMES_ID,
@@ -184,7 +185,14 @@ export function renderHistoryView(container, state, callbacks) {
 
     tbody.querySelectorAll('.act-delete').forEach((btn) => {
       btn.addEventListener('click', async () => {
-        if (!confirm('Hapus laporan ini secara permanen?')) return;
+        const okDelete = await confirmDialog({
+          title: 'Hapus Laporan?',
+          text: 'Hapus laporan ini secara permanen?',
+          confirmText: 'Ya, Hapus',
+          icon: 'warning',
+          danger: true
+        });
+        if (!okDelete) return;
         try {
           await deleteShiftReport(btn.dataset.id);
           await recordAuditLog(
@@ -316,7 +324,13 @@ export function renderHistoryView(container, state, callbacks) {
         callbacks.onToast('Semua laporan pada filter ini sudah terkunci.', 'warning');
         return;
       }
-      if (!confirm(`Setujui dan kunci ${unlockedIds.length} laporan yang belum terkunci pada filter saat ini?`)) {
+      const okBulkLock = await confirmDialog({
+        title: 'Kunci Semua Laporan?',
+        text: `Setujui dan kunci ${unlockedIds.length} laporan yang belum terkunci pada filter saat ini?`,
+        confirmText: `Ya, Kunci (${unlockedIds.length})`,
+        icon: 'question'
+      });
+      if (!okBulkLock) {
         return;
       }
       const btn = e.currentTarget;

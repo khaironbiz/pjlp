@@ -13,6 +13,12 @@ import {
   rejectGuestRegistration,
   toggleRegistrationTokenActive
 } from '../services/registrationService.js';
+import {
+  formatBytes,
+  getDocumentCompleteness,
+  getUserDocuments
+} from '../services/userDocumentService.js';
+import { confirmDialog, promptDialog } from '../utils/dialog.js';
 import { copyToClipboard } from '../utils/exporters.js';
 import { escapeHtml } from '../utils/format.js';
 
@@ -263,6 +269,13 @@ export async function renderTokenManagementSection(host, state, callbacks, onPen
                             </div>
 
                             <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                class="btn-secondary text-xs px-3 py-1.5 btn-view-guest-docs"
+                                data-uid="${escapeHtml(u.uid)}"
+                              >
+                                Lihat Berkas
+                              </button>
                               <button
                                 type="button"
                                 class="btn-success text-xs px-3 py-1.5 btn-approve-guest"
@@ -569,6 +582,132 @@ export async function renderTokenManagementSection(host, state, callbacks, onPen
       render();
     });
 
+    // Event Listeners — Lihat Berkas Guest (Modal)
+    async function openGuestDocumentsModal(targetUser) {
+      const existing = document.getElementById('guest-docs-modal');
+      if (existing) existing.remove();
+
+      const modal = document.createElement('div');
+      modal.id = 'guest-docs-modal';
+      modal.className =
+        'fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4 overflow-y-auto';
+      modal.innerHTML = `
+        <div class="bg-white rounded-2xl shadow-2xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden">
+          <div class="bg-teal-800 text-white px-5 py-3.5 flex items-center justify-between gap-2">
+            <div class="min-w-0">
+              <div class="text-sm font-bold truncate">Berkas Pendaftar: ${escapeHtml(targetUser.displayName || targetUser.email)}</div>
+              <div class="text-[11px] text-teal-100 truncate">${escapeHtml(targetUser.email || '')} • Role: ${escapeHtml((targetUser.requestedRole || '').toUpperCase())}</div>
+            </div>
+            <button type="button" id="btn-close-docs-modal" class="rounded-lg bg-white/15 hover:bg-white/25 px-2.5 py-1 text-xs font-semibold">
+              Tutup
+            </button>
+          </div>
+          <div id="guest-docs-modal-body" class="p-5 overflow-y-auto space-y-4 text-sm">
+            <div class="py-8 text-center text-slate-500">Memuat berkas pendaftar...</div>
+          </div>
+        </div>
+      `;
+      document.body.appendChild(modal);
+
+      const closeModal = () => modal.remove();
+      modal.querySelector('#btn-close-docs-modal')?.addEventListener('click', closeModal);
+      modal.addEventListener('click', (ev) => {
+        if (ev.target === modal) closeModal();
+      });
+
+      const body = modal.querySelector('#guest-docs-modal-body');
+      try {
+        const docData = await getUserDocuments(targetUser.uid);
+        const comp = getDocumentCompleteness(docData);
+        const ktp = docData?.ktp;
+        const foto = docData?.foto;
+        const ijazah = docData?.ijazah;
+        const npwp = docData?.npwp;
+        const bpjs = docData?.bpjs;
+
+        const renderStorageDocItem = (title, rec) => `
+          <div class="rounded-xl border border-slate-200 p-3 space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-bold text-slate-800 text-xs">${escapeHtml(title)}</span>
+              <span class="${rec?.url ? 'badge-green' : 'badge-yellow'}">${rec?.url ? 'Lengkap' : 'Belum diunggah'}</span>
+            </div>
+            ${
+              rec?.url
+                ? String(rec.mimeType || '').includes('pdf')
+                  ? `<div class="flex items-center justify-between text-xs bg-slate-50 rounded-lg p-2">
+                      <span class="truncate">${escapeHtml(rec.originalName || 'Dokumen.pdf')} (${formatBytes(rec.sizeBytes)})</span>
+                      <a href="${escapeHtml(rec.url)}" target="_blank" rel="noopener" class="btn-secondary text-xs px-2.5 py-1">Buka PDF</a>
+                    </div>`
+                  : `<div class="flex items-center gap-3 bg-slate-50 rounded-lg p-2">
+                      <a href="${escapeHtml(rec.url)}" target="_blank" rel="noopener" class="shrink-0">
+                        <img src="${escapeHtml(rec.url)}" alt="${escapeHtml(title)}" class="w-24 h-16 object-cover rounded border border-slate-200 bg-white" />
+                      </a>
+                      <div class="text-xs min-w-0">
+                        <div class="font-medium text-slate-700 truncate">${escapeHtml(rec.originalName || title)}</div>
+                        <div class="text-[11px] text-slate-500">${formatBytes(rec.sizeBytes)}</div>
+                        <a href="${escapeHtml(rec.url)}" target="_blank" rel="noopener" class="text-[11px] font-semibold text-teal-700 hover:underline">Buka ukuran penuh</a>
+                      </div>
+                    </div>`
+                : `<div class="text-xs text-slate-400 italic">Belum ada file.</div>`
+            }
+          </div>
+        `;
+
+        body.innerHTML = `
+          <div class="flex items-center justify-between gap-2 rounded-xl bg-slate-50 border border-slate-200 px-3.5 py-2.5">
+            <span class="text-xs font-semibold text-slate-700">Status Kelengkapan Berkas</span>
+            <span class="${comp.isComplete ? 'badge-green' : 'badge-yellow'}">${comp.completedCount} / ${comp.totalCount} Lengkap (${comp.percent}%)</span>
+          </div>
+
+          <!-- KTP -->
+          <div class="rounded-xl border border-slate-200 p-3 space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-bold text-slate-800 text-xs">1. File KTP</span>
+              <span class="${ktp?.base64 ? 'badge-green' : 'badge-yellow'}">${ktp?.base64 ? 'Lengkap' : 'Belum diunggah'}</span>
+            </div>
+            ${
+              ktp?.base64
+                ? `<div class="space-y-1.5">
+                    <img src="${escapeHtml(ktp.base64)}" alt="KTP" class="max-h-52 rounded-lg border border-slate-200 bg-slate-50 object-contain" />
+                    <div class="text-[11px] text-slate-500">${escapeHtml(ktp.originalName || 'KTP')} • ${formatBytes(ktp.sizeBytes)}</div>
+                  </div>`
+                : `<div class="text-xs text-slate-400 italic">Belum ada file KTP.</div>`
+            }
+          </div>
+
+          ${renderStorageDocItem('2. File Foto', foto)}
+          ${renderStorageDocItem('3. Ijazah', ijazah)}
+
+          <!-- NPWP -->
+          <div class="rounded-xl border border-slate-200 p-3 space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-bold text-slate-800 text-xs">4. NPWP</span>
+              <span class="${npwp?.number || npwp?.base64 ? 'badge-green' : 'badge-yellow'}">${npwp?.number || npwp?.base64 ? 'Lengkap' : 'Belum diisi'}</span>
+            </div>
+            <div class="text-xs text-slate-700">
+              Nomor NPWP: <strong class="font-mono">${escapeHtml(npwp?.number || '-')}</strong>
+            </div>
+            ${
+              npwp?.base64
+                ? `<img src="${escapeHtml(npwp.base64)}" alt="NPWP" class="max-h-44 rounded-lg border border-slate-200 bg-slate-50 object-contain" />`
+                : ''
+            }
+          </div>
+
+          ${renderStorageDocItem('5. Kartu BPJS', bpjs)}
+        `;
+      } catch (err) {
+        body.innerHTML = `<div class="text-sm text-rose-700">${escapeHtml(err?.message || 'Gagal memuat berkas pendaftar.')}</div>`;
+      }
+    }
+
+    host.querySelectorAll('.btn-view-guest-docs').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const target = allUsers.find((u) => u.uid === btn.dataset.uid);
+        if (target) openGuestDocumentsModal(target);
+      });
+    });
+
     // Event Listeners — Approve / Reject Guest
     host.querySelectorAll('.btn-approve-guest').forEach((btn) => {
       btn.addEventListener('click', async () => {
@@ -582,11 +721,13 @@ export async function renderTokenManagementSection(host, state, callbacks, onPen
           host.querySelectorAll(`.guest-unit-cb[data-uid="${CSS.escape(uid)}"]:checked`)
         ).map((el) => el.value);
 
-        if (
-          !confirm(
-            `Setujui pendaftaran "${target.displayName || target.email}" dan aktifkan sebagai role ${reqRoleLabel}?`
-          )
-        ) {
+        const okApprove = await confirmDialog({
+          title: 'Setujui Pendaftaran?',
+          text: `Setujui pendaftaran "${target.displayName || target.email}" dan aktifkan sebagai role ${reqRoleLabel}?`,
+          confirmText: `Ya, Setujui (${reqRoleLabel})`,
+          icon: 'question'
+        });
+        if (!okApprove) {
           return;
         }
 
@@ -625,10 +766,14 @@ export async function renderTokenManagementSection(host, state, callbacks, onPen
         const uid = btn.dataset.uid;
         const target = allUsers.find((u) => u.uid === uid);
         if (!target) return;
-        const reason = prompt(
-          `Tolak pendaftaran "${target.displayName || target.email}"?\nMasukkan alasan penolakan (opsional):`,
-          ''
-        );
+        const reason = await promptDialog({
+          title: 'Tolak Pendaftaran?',
+          text: `Tolak pendaftaran "${target.displayName || target.email}"? Masukkan alasan penolakan (opsional):`,
+          inputPlaceholder: 'Alasan penolakan (opsional)...',
+          confirmText: 'Ya, Tolak',
+          icon: 'warning',
+          danger: true
+        });
         if (reason === null) return; // User clicked Cancel
 
         btn.disabled = true;
@@ -748,7 +893,14 @@ export async function renderTokenManagementSection(host, state, callbacks, onPen
     host.querySelectorAll('.delete-token-btn').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const tokenCode = btn.dataset.token;
-        if (!confirm(`Hapus token registrasi "${tokenCode}" secara permanen?`)) return;
+        const okDelete = await confirmDialog({
+          title: 'Hapus Token Registrasi?',
+          text: `Hapus token registrasi "${tokenCode}" secara permanen?`,
+          confirmText: 'Ya, Hapus',
+          icon: 'warning',
+          danger: true
+        });
+        if (!okDelete) return;
         try {
           await deleteRegistrationToken(tokenCode);
           if (lastCreatedToken?.token === tokenCode) lastCreatedToken = null;
