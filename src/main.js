@@ -1,11 +1,27 @@
 import './styles/main.css';
 import { isFirebaseConfigured } from './firebase.js';
-import { DEFAULT_SHIFT_SCHEDULES, getAnnouncement, getShiftSchedules } from './services/adminService.js';
+import {
+  DEFAULT_SHIFT_SCHEDULES,
+  getAnnouncement,
+  getRoleShiftSchedules,
+  getShiftSchedules,
+  getShiftsForRole,
+  recordAuditLog
+} from './services/adminService.js';
 import { getInstallations } from './services/installationService.js';
-import { getRoles } from './services/roleService.js';
+import { ROSTER_ROLES, getRoles } from './services/roleService.js';
+import {
+  getRosterByDate,
+  getUserScheduledShifts,
+  getUserShiftConfirmation,
+  saveRosterAttendanceConfirmation
+} from './services/rosterService.js';
+import { attendanceConfirmationDialog } from './utils/dialog.js';
 import {
   canAccessAdminPanel,
+  canAccessSupervisorReport,
   canCreateReport,
+  canViewReportRecap,
   isFullAccessRole,
   isGuestUser,
   listActiveUsers,
@@ -15,7 +31,7 @@ import {
   subscribeAuth
 } from './services/authService.js';
 import { getUnitConfigs } from './services/reportService.js';
-import { escapeHtml } from './utils/format.js';
+import { escapeHtml, formatDateID, getTodayISO } from './utils/format.js';
 import { renderAdminView } from './views/adminView.js';
 import { createEmptyReport, renderFormView } from './views/formView.js';
 import { clearGuestWelcomeTimer, renderGuestWelcomeView } from './views/guestWelcomeView.js';
@@ -23,7 +39,6 @@ import { renderHistoryView } from './views/historyView.js';
 import { renderLoginView } from './views/loginView.js';
 import { renderPreviewView } from './views/previewView.js';
 import { renderRegisterView } from './views/registerView.js';
-import { renderReportView } from './views/reportView.js';
 import { renderRosterView } from './views/rosterView.js';
 
 const appRoot = document.getElementById('app');
@@ -36,8 +51,14 @@ const state = {
   users: [],
   announcement: { active: false, message: '', level: 'info' },
   shiftSchedules: DEFAULT_SHIFT_SCHEDULES,
-  activeTab: 'form',
+  activeTab: 'history',
+  historySubTab: 'reports',
   adminSubTab: 'monitoring',
+  adminSubTabs: {
+    admin_rooms: 'monitoring',
+    admin_users: 'users',
+    admin_data: 'shifts'
+  },
   draftReport: null,
   authPage: 'login', // 'login' | 'register'
   registerToken: ''
@@ -84,17 +105,48 @@ function showToast(message, type = 'success') {
 
 function getVisibleTabs(user) {
   const tabs = [];
-  if (canCreateReport(user)) {
-    tabs.push({ id: 'form', label: 'Input Laporan' });
+  if (canViewReportRecap(user)) {
+    tabs.push({ id: 'history', label: 'Laporan' });
   }
-  tabs.push({ id: 'preview', label: 'Pratinjau & Cetak' });
-  tabs.push({ id: 'report', label: 'Rekap Bulanan/Tahunan' });
-  tabs.push({ id: 'history', label: 'Riwayat' });
-  tabs.push({ id: 'roster', label: 'Roster Jaga' });
+  tabs.push({
+    id: 'roster',
+    label: canViewReportRecap(user) ? 'Roster Jaga' : 'My Roster'
+  });
   if (canAccessAdminPanel(user)) {
-    tabs.push({ id: 'admin', label: 'Kelola Ruangan & User' });
+    tabs.push({ id: 'admin_rooms', label: 'Master Ruangan' });
+    tabs.push({ id: 'admin_users', label: 'Master Users' });
+    tabs.push({ id: 'admin_data', label: 'Master Data' });
   }
   return tabs;
+}
+
+function resolveAdminTarget(subTab) {
+  if (['monitoring', 'units', 'installations'].includes(subTab)) {
+    return { tab: 'admin_rooms', subTab };
+  }
+  if (['users', 'tokens', 'roles', 'tasks'].includes(subTab)) {
+    return { tab: 'admin_users', subTab };
+  }
+  if (['shifts', 'audit', 'announcement', 'backup'].includes(subTab)) {
+    return { tab: 'admin_data', subTab };
+  }
+  if (subTab === 'system') {
+    return { tab: 'admin_data', subTab: 'shifts' };
+  }
+  return { tab: 'admin_rooms', subTab: 'monitoring' };
+}
+
+function isTabAllowed(tabId, user) {
+  if (tabId === 'form' || tabId === 'preview') {
+    return canAccessSupervisorReport(user);
+  }
+  if (tabId === 'history' || tabId === 'report') {
+    return canViewReportRecap(user);
+  }
+  if (tabId === 'admin' || tabId === 'admin_rooms' || tabId === 'admin_users' || tabId === 'admin_data') {
+    return canAccessAdminPanel(user);
+  }
+  return tabId === 'roster';
 }
 
 function renderActiveView() {
@@ -104,11 +156,30 @@ function renderActiveView() {
   const callbacks = {
     onToast: showToast,
     onNavigate: (tabId, options = {}) => {
-      state.activeTab = tabId;
-      if (tabId === 'admin' && options?.subTab) {
-        state.adminSubTab = options.subTab;
+      if (tabId === 'report') {
+        state.activeTab = 'history';
+        state.historySubTab = 'annual';
+      } else if (tabId === 'admin') {
+        const resolved = resolveAdminTarget(options?.subTab);
+        state.activeTab = resolved.tab;
+        state.adminSubTabs[resolved.tab] = resolved.subTab;
+        state.adminSubTab = resolved.subTab;
+      } else if (tabId === 'admin_rooms' || tabId === 'admin_users' || tabId === 'admin_data') {
+        state.activeTab = tabId;
+        if (options?.subTab) {
+          state.adminSubTabs[tabId] = options.subTab;
+          state.adminSubTab = options.subTab;
+        }
+      } else {
+        state.activeTab = tabId;
       }
-      if (tabId === 'admin' && options?.roleId) {
+      if (tabId === 'history' && options?.subTab) {
+        state.historySubTab = options.subTab;
+      }
+      if (
+        (tabId === 'admin' || tabId === 'admin_rooms' || tabId === 'admin_users' || tabId === 'admin_data') &&
+        options?.roleId
+      ) {
         state.adminShiftRoleId = options.roleId;
       }
       renderShell();
@@ -169,30 +240,59 @@ function renderActiveView() {
 
   switch (state.activeTab) {
     case 'form':
-      renderFormView(viewRoot, state, callbacks);
+      if (canAccessSupervisorReport(state.currentUser)) {
+        renderFormView(viewRoot, state, callbacks);
+      } else {
+        state.activeTab = canViewReportRecap(state.currentUser) ? 'history' : 'roster';
+        renderShell();
+      }
       break;
     case 'preview':
-      renderPreviewView(viewRoot, state, callbacks);
+      if (canAccessSupervisorReport(state.currentUser)) {
+        renderPreviewView(viewRoot, state, callbacks);
+      } else {
+        state.activeTab = canViewReportRecap(state.currentUser) ? 'history' : 'roster';
+        renderShell();
+      }
       break;
     case 'report':
-      renderReportView(viewRoot, state, callbacks);
+      if (canViewReportRecap(state.currentUser)) {
+        state.activeTab = 'history';
+        state.historySubTab = 'annual';
+        renderHistoryView(viewRoot, state, callbacks);
+      } else {
+        state.activeTab = 'roster';
+        renderShell();
+      }
       break;
     case 'history':
-      renderHistoryView(viewRoot, state, callbacks);
+      if (canViewReportRecap(state.currentUser)) {
+        renderHistoryView(viewRoot, state, callbacks);
+      } else {
+        state.activeTab = 'roster';
+        renderShell();
+      }
       break;
     case 'roster':
       renderRosterView(viewRoot, state, callbacks);
       break;
     case 'admin':
+    case 'admin_rooms':
+    case 'admin_users':
+    case 'admin_data':
       if (canAccessAdminPanel(state.currentUser)) {
-        renderAdminView(viewRoot, state, callbacks);
+        const adminSection =
+          state.activeTab === 'admin_users' || state.activeTab === 'admin_data'
+            ? state.activeTab
+            : 'admin_rooms';
+        renderAdminView(viewRoot, state, callbacks, adminSection);
       } else {
-        state.activeTab = 'report';
-        renderReportView(viewRoot, state, callbacks);
+        state.activeTab = canViewReportRecap(state.currentUser) ? 'history' : 'roster';
+        renderShell();
       }
       break;
     default:
-      renderReportView(viewRoot, state, callbacks);
+      renderRosterView(viewRoot, state, callbacks);
   }
 }
 
@@ -255,9 +355,13 @@ function renderShell() {
   clearGuestWelcomeTimer();
 
   const tabs = getVisibleTabs(state.currentUser);
-  if (!tabs.some((t) => t.id === state.activeTab)) {
+  if (!isTabAllowed(state.activeTab, state.currentUser)) {
     state.activeTab = tabs[0].id;
   }
+  const highlightedNavTab =
+    state.activeTab === 'form' || state.activeTab === 'preview' || state.activeTab === 'report'
+      ? 'history'
+      : state.activeTab;
 
   appRoot.innerHTML = `
     <div class="min-h-screen flex flex-col">
@@ -302,15 +406,15 @@ function renderShell() {
           </div>
 
           <!-- Navigation Tabs -->
-          <nav class="flex gap-1 overflow-x-auto pb-2 -mx-1 px-1" aria-label="Navigasi Utama">
+          <nav class="flex gap-1 overflow-x-auto flex-nowrap pb-2 -mx-1 px-1" aria-label="Navigasi Utama">
             ${tabs
               .map(
                 (t) => `
               <button
                 type="button"
                 data-tab="${t.id}"
-                class="nav-tab whitespace-nowrap rounded-lg px-3 py-1.5 text-xs sm:text-sm font-medium transition-colors ${
-                  state.activeTab === t.id
+                class="nav-tab whitespace-nowrap shrink-0 touch-manipulation rounded-lg px-3 py-2 sm:py-1.5 text-xs sm:text-sm font-medium transition-colors ${
+                  highlightedNavTab === t.id
                     ? 'bg-white text-teal-900 shadow-sm'
                     : 'text-teal-100 hover:bg-white/10'
                 }"
@@ -360,11 +464,16 @@ function renderShell() {
     const allowedUnits = isFullAccessRole(nextRole)
       ? activeUnits
       : activeUnits.filter((u) => (state.currentUser.units || []).includes(u.unitId));
-    if (allowedUnits.length > 0 && !allowedUnits.some((u) => u.unitId === state.draftReport?.unitId)) {
-      state.draftReport = createEmptyReport(allowedUnits[0], state.currentUser, state.shiftSchedules);
+    if (canAccessSupervisorReport(state.currentUser)) {
+      if (allowedUnits.length > 0 && !allowedUnits.some((u) => u.unitId === state.draftReport?.unitId)) {
+        state.draftReport = createEmptyReport(allowedUnits[0], state.currentUser, state.shiftSchedules);
+      }
+    } else {
+      state.draftReport = null;
     }
     showToast(`Role aktif diganti ke ${nextRole.toUpperCase()}.`, 'success');
     renderShell();
+    checkAndPromptTodayAttendance(state.currentUser);
   });
 
   appRoot.querySelector('#btn-logout')?.addEventListener('click', async () => {
@@ -423,9 +532,145 @@ async function initAuthenticatedApp(user) {
     ? activeUnits
     : activeUnits.filter((u) => (user.units || []).includes(u.unitId));
 
-  state.draftReport = createEmptyReport(allowedUnits[0] || activeUnits[0], user, state.shiftSchedules);
-  state.activeTab = canCreateReport(user) ? 'form' : 'report';
+  if (canAccessSupervisorReport(user)) {
+    state.draftReport = createEmptyReport(allowedUnits[0] || activeUnits[0], user, state.shiftSchedules);
+  } else {
+    state.draftReport = null;
+  }
+  state.activeTab = canViewReportRecap(user) ? 'history' : 'roster';
+  state.historySubTab = 'reports';
   renderShell();
+  checkAndPromptTodayAttendance(user);
+}
+
+let attendancePromptInFlight = false;
+
+function getAttendanceDismissKey(uid, dateISO, roleId, shiftCode) {
+  return `pjlp_attendance_dismissed_${uid}_${dateISO}_${roleId}_${shiftCode}`;
+}
+
+function isAttendanceDismissed(uid, dateISO, roleId, shiftCode) {
+  try {
+    return sessionStorage.getItem(getAttendanceDismissKey(uid, dateISO, roleId, shiftCode)) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function markAttendanceDismissed(uid, dateISO, roleId, shiftCode) {
+  try {
+    sessionStorage.setItem(getAttendanceDismissKey(uid, dateISO, roleId, shiftCode), '1');
+  } catch {
+    // Abaikan jika sessionStorage tidak tersedia
+  }
+}
+
+async function checkAndPromptTodayAttendance(user) {
+  if (!user || !user.uid || isGuestUser(user) || attendancePromptInFlight) return;
+  const rosterRoleIds = ROSTER_ROLES.map((r) => r.roleId);
+  const targetRoles = rosterRoleIds.includes(user.role)
+    ? [user.role]
+    : normalizeUserRoles(user).filter((r) => rosterRoleIds.includes(r));
+
+  if (targetRoles.length === 0) return;
+
+  attendancePromptInFlight = true;
+  try {
+    const todayISO = getTodayISO();
+    const roleShiftSchedulesMap = await getRoleShiftSchedules().catch(() => ({}));
+    let anyUpdated = false;
+
+    for (const roleId of targetRoles) {
+      if (!state.currentUser || state.currentUser.uid !== user.uid) break;
+      const rosterDoc = await getRosterByDate(todayISO, roleId);
+      if (!rosterDoc) continue;
+
+      const roleShifts = getShiftsForRole(roleId, roleShiftSchedulesMap);
+      const shiftCodes = roleShifts.map((s) => s.code);
+      const scheduledCodes = getUserScheduledShifts(rosterDoc, user.uid, shiftCodes);
+      // Tangkap juga shift kustom jika ada
+      const extraCodes = getUserScheduledShifts(rosterDoc, user.uid).filter(
+        (c) => !scheduledCodes.includes(c)
+      );
+      const allScheduled = [...scheduledCodes, ...extraCodes];
+      if (allScheduled.length === 0) continue;
+
+      const roleMeta = ROSTER_ROLES.find((r) => r.roleId === roleId) || { label: roleId };
+
+      for (const shiftCode of allScheduled) {
+        if (!state.currentUser || state.currentUser.uid !== user.uid) break;
+        const existingConf = getUserShiftConfirmation(rosterDoc, shiftCode, user.uid);
+        if (existingConf && (existingConf.status === 'confirmed' || existingConf.status === 'declined')) {
+          continue;
+        }
+        if (isAttendanceDismissed(user.uid, todayISO, roleId, shiftCode)) {
+          continue;
+        }
+
+        const shiftCfg = roleShifts.find((s) => s.code === shiftCode) || {
+          code: shiftCode,
+          label: `Shift ${shiftCode}`,
+          start: '-',
+          end: '-'
+        };
+
+        const result = await attendanceConfirmationDialog({
+          dateLabel: formatDateID(todayISO),
+          roleLabel: roleMeta.label,
+          shiftLabel: shiftCfg.label,
+          startTime: shiftCfg.start,
+          endTime: shiftCfg.end
+        });
+
+        if (result.action === 'confirmed' || result.action === 'declined') {
+          try {
+            await saveRosterAttendanceConfirmation(
+              {
+                date: todayISO,
+                roleId,
+                shiftCode,
+                status: result.action,
+                reason: result.reason || ''
+              },
+              user
+            );
+            anyUpdated = true;
+            await recordAuditLog(
+              {
+                action: result.action === 'confirmed' ? 'roster_confirm_attend' : 'roster_confirm_decline',
+                targetType: 'shift_roster',
+                targetId: `${roleId}__${todayISO}__${shiftCode}`,
+                detail:
+                  result.action === 'confirmed'
+                    ? `Konfirmasi hadir ${roleMeta.label} shift ${shiftCfg.label} (${shiftCfg.start}–${shiftCfg.end})`
+                    : `Konfirmasi tidak hadir ${roleMeta.label} shift ${shiftCfg.label}${result.reason ? ` — Alasan: ${result.reason}` : ''}`
+              },
+              user
+            );
+            showToast(
+              result.action === 'confirmed'
+                ? `Kehadiran shift ${shiftCfg.label} berhasil dikonfirmasi.`
+                : `Status tidak hadir shift ${shiftCfg.label} telah dicatat.`,
+              result.action === 'confirmed' ? 'success' : 'warning'
+            );
+          } catch (err) {
+            console.error('Gagal menyimpan konfirmasi kehadiran:', err);
+            showToast(err?.message || 'Gagal menyimpan konfirmasi kehadiran.', 'error');
+          }
+        } else {
+          markAttendanceDismissed(user.uid, todayISO, roleId, shiftCode);
+        }
+      }
+    }
+
+    if (anyUpdated && state.activeTab === 'roster' && state.currentUser?.uid === user.uid) {
+      renderActiveView();
+    }
+  } catch (err) {
+    console.error('Gagal memeriksa jadwal kehadiran hari ini:', err);
+  } finally {
+    attendancePromptInFlight = false;
+  }
 }
 
 let loginRendered = false;

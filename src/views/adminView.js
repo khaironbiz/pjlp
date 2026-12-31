@@ -6,10 +6,13 @@ import {
   formatHoursID,
   getAnnouncement,
   getAuditLogs,
+  getBackupRestoreHistory,
+  getClientIpAddress,
   getRoleShiftSchedules,
   getShiftSchedules,
   normalizeShiftCode,
   recordAuditLog,
+  recordBackupRestoreHistory,
   restoreSystemBackup,
   saveAnnouncement,
   saveRoleShiftSchedules
@@ -25,6 +28,7 @@ import {
   saveUserProfile
 } from '../services/authService.js';
 import { renderTokenManagementSection } from './tokenManagementView.js';
+import { renderRoleTaskAdminSection } from './roleTaskAdminView.js';
 import {
   saveInstallation,
   seedDefaultInstallationsToFirestore,
@@ -84,10 +88,36 @@ function parseCsvLine(line) {
   return result;
 }
 
-export function renderAdminView(container, state, callbacks) {
+const ADMIN_SECTION_SUBTABS = {
+  admin_rooms: [
+    { id: 'monitoring', label: 'Monitoring Harian' },
+    { id: 'units', label: 'Master Ruangan' },
+    { id: 'installations', label: 'Master Instalasi' }
+  ],
+  admin_users: [
+    { id: 'users', label: 'Users' },
+    { id: 'tokens', label: 'New Users : Token & Validasi', hasPendingBadge: true },
+    { id: 'roles', label: 'Role' },
+    { id: 'tasks', label: 'Uraian Tugas' }
+  ],
+  admin_data: [
+    { id: 'shifts', label: 'Jam Jaga' },
+    { id: 'audit', label: 'Audit Log' },
+    { id: 'announcement', label: 'Pengumuman' },
+    { id: 'backup', label: 'Backup' }
+  ]
+};
+
+export function renderAdminView(container, state, callbacks, section = 'admin_rooms') {
   const { currentUser } = state;
-  const validSubTabs = ['monitoring', 'installations', 'units', 'users', 'tokens', 'roles', 'system'];
-  let activeSubTab = validSubTabs.includes(state.adminSubTab) ? state.adminSubTab : 'monitoring';
+  const sectionKey = ADMIN_SECTION_SUBTABS[section] ? section : 'admin_rooms';
+  const sectionTabs = ADMIN_SECTION_SUBTABS[sectionKey];
+  const validSubTabs = sectionTabs.map((t) => t.id);
+  const preferredSubTab = state.adminSubTabs?.[sectionKey] || state.adminSubTab;
+  let activeSubTab = validSubTabs.includes(preferredSubTab) ? preferredSubTab : validSubTabs[0];
+  if (!state.adminSubTabs) state.adminSubTabs = {};
+  state.adminSubTabs[sectionKey] = activeSubTab;
+  state.adminSubTab = activeSubTab;
   let editingInstallation = null;
   let editingUnit = null;
   let editingUser = null;
@@ -157,8 +187,16 @@ export function renderAdminView(container, state, callbacks) {
       } catch (err) {
         renderRolesSection(host);
       }
-    } else if (activeSubTab === 'system') {
-      await renderSystemSection(host);
+    } else if (activeSubTab === 'tasks') {
+      await renderRoleTaskAdminSection(host, state, callbacks);
+    } else if (activeSubTab === 'shifts') {
+      await renderShiftsSection(host);
+    } else if (activeSubTab === 'audit') {
+      await renderAuditSection(host);
+    } else if (activeSubTab === 'announcement') {
+      await renderAnnouncementSection(host);
+    } else if (activeSubTab === 'backup') {
+      await renderBackupSection(host);
     }
   }
 
@@ -1622,14 +1660,10 @@ export function renderAdminView(container, state, callbacks) {
     });
   }
 
-  // ==================== 4. JAM JAGA, PENGUMUMAN, AUDIT LOG & BACKUP ====================
-  async function renderSystemSection(host) {
-    host.innerHTML = `<div class="card p-6 text-center text-sm text-slate-500">Memuat pengaturan sistem & audit log...</div>`;
-    const [ann, logs, roleShiftSchedules] = await Promise.all([
-      getAnnouncement(),
-      getAuditLogs(200).catch(() => []),
-      getRoleShiftSchedules()
-    ]);
+  // ==================== 4. MASTER DATA: JAM JAGA ====================
+  async function renderShiftsSection(host) {
+    host.innerHTML = `<div class="card p-6 text-center text-sm text-slate-500">Memuat pengaturan jam jaga...</div>`;
+    const roleShiftSchedules = await getRoleShiftSchedules();
 
     let activeShiftRoleId = ROSTER_ROLES.some((r) => r.roleId === state.adminShiftRoleId)
       ? state.adminShiftRoleId
@@ -1637,55 +1671,6 @@ export function renderAdminView(container, state, callbacks) {
     let draftRoleShifts = (roleShiftSchedules[activeShiftRoleId] || DEFAULT_ROLE_SHIFT_LIST).map(
       (s) => ({ ...s })
     );
-
-    const logFilter = {
-      search: '',
-      action: 'ALL',
-      dateFrom: '',
-      dateTo: ''
-    };
-    const distinctActions = [...new Set(logs.map((l) => l.action).filter(Boolean))].sort();
-
-    function getFilteredLogs() {
-      const q = logFilter.search.trim().toLowerCase();
-      return logs.filter((l) => {
-        if (logFilter.action !== 'ALL' && l.action !== logFilter.action) return false;
-        const isoDate = l.timestamp ? String(l.timestamp).slice(0, 10) : '';
-        if (logFilter.dateFrom && isoDate && isoDate < logFilter.dateFrom) return false;
-        if (logFilter.dateTo && isoDate && isoDate > logFilter.dateTo) return false;
-        if (q) {
-          const hay = `${l.actorName || ''} ${l.actorRole || ''} ${l.action || ''} ${l.target || ''} ${l.detail || ''}`.toLowerCase();
-          if (!hay.includes(q)) return false;
-        }
-        return true;
-      });
-    }
-
-    function renderAuditTableDom() {
-      const tbody = host.querySelector('#audit-logs-tbody');
-      const countEl = host.querySelector('#audit-logs-count');
-      if (!tbody) return;
-      const filtered = getFilteredLogs();
-      if (countEl) countEl.textContent = `${filtered.length} / ${logs.length}`;
-      if (filtered.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="5" class="py-6 text-center text-slate-500">Tidak ada aktivitas yang cocok dengan filter.</td></tr>`;
-        return;
-      }
-      tbody.innerHTML = filtered
-        .map((l) => {
-          const dt = l.timestamp ? new Date(l.timestamp).toLocaleString('id-ID') : '-';
-          return `
-            <tr class="border-b border-slate-100">
-              <td class="py-2 px-2 whitespace-nowrap text-slate-500">${escapeHtml(dt)}</td>
-              <td class="py-2 px-2 font-medium text-slate-800">${escapeHtml(l.actorName || '-')} <span class="text-[10px] uppercase text-slate-400">(${escapeHtml(l.actorRole || '')})</span></td>
-              <td class="py-2 px-2"><span class="badge-slate">${escapeHtml(l.action || '-')}</span></td>
-              <td class="py-2 px-2 font-mono text-slate-600">${escapeHtml(l.target || '-')}</td>
-              <td class="py-2 px-2 text-slate-600">${escapeHtml(l.detail || '-')}</td>
-            </tr>
-          `;
-        })
-        .join('');
-    }
 
     function readDraftShiftsFromDom() {
       const cards = host.querySelectorAll('.role-shift-card');
@@ -1710,7 +1695,7 @@ export function renderAdminView(container, state, callbacks) {
 
       editorHost.innerHTML = `
         <div class="space-y-3">
-          <div class="flex flex-wrap gap-1.5">
+          <div class="flex flex-nowrap sm:flex-wrap overflow-x-auto gap-1.5 pb-1">
             ${ROSTER_ROLES.map((r) => {
               const cnt = (roleShiftSchedules[r.roleId] || []).length;
               const isAct = r.roleId === activeShiftRoleId;
@@ -1718,7 +1703,7 @@ export function renderAdminView(container, state, callbacks) {
                 <button
                   type="button"
                   data-shift-role="${escapeHtml(r.roleId)}"
-                  class="rs-role-tab rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                  class="rs-role-tab whitespace-nowrap shrink-0 touch-manipulation rounded-lg px-3 py-2 sm:py-1.5 text-xs font-semibold transition-colors ${
                     isAct
                       ? 'bg-teal-700 text-white shadow-sm'
                       : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
@@ -1730,7 +1715,7 @@ export function renderAdminView(container, state, callbacks) {
             }).join('')}
           </div>
 
-          <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 text-xs">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 text-xs">
             <div class="text-slate-700">
               Konfigurasi shift untuk role: <strong class="text-teal-800">${escapeHtml(roleMeta.label)}</strong>
               ${
@@ -1739,8 +1724,8 @@ export function renderAdminView(container, state, callbacks) {
                   : ''
               }
             </div>
-            <div class="flex flex-wrap items-center gap-1.5">
-              <select id="rs-copy-from" class="input-field py-1 text-xs w-40">
+            <div class="flex flex-col sm:flex-row sm:items-center gap-1.5">
+              <select id="rs-copy-from" class="input-field py-2 sm:py-1 text-base sm:text-xs w-full sm:w-48">
                 <option value="">Salin dari role lain...</option>
                 ${otherRoles
                   .map(
@@ -1749,7 +1734,7 @@ export function renderAdminView(container, state, callbacks) {
                   )
                   .join('')}
               </select>
-              <button type="button" id="btn-rs-add" class="btn-secondary text-xs px-3 py-1.5">+ Tambah Shift</button>
+              <button type="button" id="btn-rs-add" class="btn-secondary touch-manipulation text-xs px-3 py-2.5 sm:py-1.5 w-full sm:w-auto">+ Tambah Shift</button>
             </div>
           </div>
 
@@ -1764,33 +1749,33 @@ export function renderAdminView(container, state, callbacks) {
                         <span class="rs-preview badge-green text-[10px]">Efektif: ${formatHoursID(d.effectiveHours)}</span>
                         ${
                           draftRoleShifts.length > 1
-                            ? `<button type="button" class="rs-remove text-[11px] font-semibold text-rose-600 hover:underline" data-idx="${idx}">Hapus</button>`
+                            ? `<button type="button" class="rs-remove touch-manipulation text-xs font-semibold text-rose-600 hover:underline py-1 px-1" data-idx="${idx}">Hapus</button>`
                             : `<span class="text-[10px] text-slate-400">Minimal 1 shift</span>`
                         }
                       </div>
                       <div class="grid grid-cols-5 gap-2">
                         <div class="col-span-2">
                           <label class="label-field">Kode</label>
-                          <input type="text" class="input-field rs-code uppercase font-mono text-xs" maxlength="12" placeholder="P / MID" value="${escapeHtml(s.code)}" required />
+                          <input type="text" class="input-field rs-code uppercase font-mono text-base sm:text-xs" maxlength="12" placeholder="P / MID" value="${escapeHtml(s.code)}" required />
                         </div>
                         <div class="col-span-3">
                           <label class="label-field">Nama Shift</label>
-                          <input type="text" class="input-field rs-label text-xs" placeholder="Pagi (P)" value="${escapeHtml(s.label)}" required />
+                          <input type="text" class="input-field rs-label text-base sm:text-xs" placeholder="Pagi (P)" value="${escapeHtml(s.label)}" required />
                         </div>
                       </div>
                       <div class="grid grid-cols-2 gap-2">
                         <div>
                           <label class="label-field">Jam Masuk</label>
-                          <input type="time" class="input-field rs-start rs-dur-input text-xs" value="${escapeHtml(s.start)}" required />
+                          <input type="time" class="input-field rs-start rs-dur-input text-base sm:text-xs" value="${escapeHtml(s.start)}" required />
                         </div>
                         <div>
                           <label class="label-field">Jam Keluar</label>
-                          <input type="time" class="input-field rs-end rs-dur-input text-xs" value="${escapeHtml(s.end)}" required />
+                          <input type="time" class="input-field rs-end rs-dur-input text-base sm:text-xs" value="${escapeHtml(s.end)}" required />
                         </div>
                       </div>
                       <div>
                         <label class="label-field">Istirahat (Menit)</label>
-                        <input type="number" min="0" max="480" class="input-field rs-break rs-dur-input text-xs" value="${s.breakMinutes}" required />
+                        <input type="number" inputmode="numeric" min="0" max="480" class="input-field rs-break rs-dur-input text-base sm:text-xs" value="${s.breakMinutes}" required />
                       </div>
                       <div class="rs-detail text-[11px] text-slate-600">
                         Jam Kerja: <strong>${formatHoursID(d.grossHours)}</strong> • Istirahat: <strong>${formatHoursID(d.breakHours)}</strong>
@@ -1800,9 +1785,9 @@ export function renderAdminView(container, state, callbacks) {
                 })
                 .join('')}
             </div>
-            <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
               <span class="text-[11px] text-slate-500">Contoh kode shift: <code>P</code> (Pagi), <code>S</code> (Siang), <code>M</code> (Malam), <code>MID</code> (Middle), <code>LS</code> (Long Shift), <code>NS</code> (Non-Shift).</span>
-              <button type="submit" class="btn-primary text-xs sm:text-sm px-5">Simpan Shift ${escapeHtml(roleMeta.label)}</button>
+              <button type="submit" class="btn-primary touch-manipulation w-full sm:w-auto py-2.5 sm:py-2 text-xs sm:text-sm px-5">Simpan Shift ${escapeHtml(roleMeta.label)}</button>
             </div>
           </form>
         </div>
@@ -1912,122 +1897,145 @@ export function renderAdminView(container, state, callbacks) {
     }
 
     host.innerHTML = `
-      <div class="space-y-4">
-        <!-- Relasi Role & Shift Jaga -->
-        <div class="card p-4 space-y-3 border-teal-200">
-          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
-            <div>
-              <h3 class="text-sm font-bold text-slate-800">Relasi Role & Shift Jaga (Masuk, Keluar & Istirahat)</h3>
-              <p class="text-xs text-slate-500">
-                Atur daftar shift yang dimiliki masing-masing role (bisa sama atau berbeda antar role). Digunakan pada Roster Jaga dan perhitungan <strong>Jam Kerja Efektif</strong>.
-              </p>
-            </div>
-          </div>
-          <div id="role-shift-editor-host"></div>
-        </div>
-
-        <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          <!-- Banner Pengumuman (Broadcast) -->
-          <div class="card p-4 lg:col-span-7 space-y-3">
-            <h3 class="text-sm font-bold text-slate-800 border-b border-slate-100 pb-2">Banner Pengumuman Sistem (Broadcast)</h3>
-            <p class="text-xs text-slate-500">Pesan ini akan tampil di bagian atas aplikasi seluruh user yang login.</p>
-            <form id="ann-form" class="space-y-3">
-              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
-                <label class="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
-                  <input id="ann-active" type="checkbox" class="rounded text-teal-600" ${ann.active ? 'checked' : ''} />
-                  <span>Tampilkan Banner Pengumuman</span>
-                </label>
-                <div>
-                  <select id="ann-level" class="input-field">
-                    <option value="info" ${ann.level === 'info' ? 'selected' : ''}>Info (Teal / Biru)</option>
-                    <option value="warning" ${ann.level === 'warning' ? 'selected' : ''}>Peringatan (Kuning)</option>
-                    <option value="danger" ${ann.level === 'danger' ? 'selected' : ''}>Penting / Mendesak (Merah)</option>
-                  </select>
-                </div>
-              </div>
-              <div>
-                <textarea id="ann-message" rows="2" class="input-field" placeholder="Contoh: Batas akhir verifikasi laporan bulanan tgl 2 pukul 12.00 WIB.">${escapeHtml(ann.message || '')}</textarea>
-              </div>
-              <button type="submit" class="btn-primary text-xs sm:text-sm">Simpan Pengumuman</button>
-            </form>
-          </div>
-
-          <!-- Backup & Restore Data -->
-          <div class="card p-4 lg:col-span-5 space-y-3">
-            <h3 class="text-sm font-bold text-slate-800 border-b border-slate-100 pb-2">Backup & Restore Database</h3>
+      <div class="card p-4 space-y-3 border-teal-200">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
+          <div>
+            <h3 class="text-sm font-bold text-slate-800">Relasi Role & Shift Jaga (Masuk, Keluar & Istirahat)</h3>
             <p class="text-xs text-slate-500">
-              Unduh salinan lengkap (laporan, ruangan, user, roster jaga, jam jaga, pengumuman & audit log) atau pulihkan data dari file backup JSON.
+              Atur daftar shift yang dimiliki masing-masing role (bisa sama atau berbeda antar role). Digunakan pada Roster Jaga dan perhitungan <strong>Jam Kerja Efektif</strong>.
             </p>
-            <div class="space-y-2 pt-1">
-              <button type="button" id="btn-backup-json" class="btn-primary w-full text-xs sm:text-sm">Unduh Backup Lengkap (JSON)</button>
-              <button type="button" id="btn-backup-csv" class="btn-secondary w-full text-xs sm:text-sm">Unduh Semua Laporan Shift (CSV)</button>
-            </div>
-            <div class="border-t border-slate-100 pt-2.5 space-y-1.5">
-              <label class="label-field mb-0">Restore dari File Backup (JSON)</label>
-              <input id="restore-json-file" type="file" accept=".json,application/json" class="block w-full text-xs text-slate-600 file:mr-2 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-amber-50 file:text-amber-800 hover:file:bg-amber-100" />
-              <div id="restore-json-result" class="hidden text-xs rounded-lg p-2.5"></div>
-            </div>
           </div>
         </div>
-
-        <!-- Audit Log Aktivitas -->
-        <div class="card p-4 space-y-3">
-          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
-            <div class="flex items-center gap-2">
-              <h3 class="text-sm font-bold text-slate-800">Audit Log Aktivitas Terbaru</h3>
-              <span id="audit-logs-count" class="badge-slate">${logs.length} / ${logs.length}</span>
-            </div>
-            <div class="flex flex-wrap gap-1.5">
-              <button type="button" id="btn-export-logs-csv" class="btn-secondary text-xs px-2.5 py-1">Unduh CSV</button>
-              <button type="button" id="btn-refresh-logs" class="btn-secondary text-xs px-2.5 py-1">Muat Ulang</button>
-            </div>
-          </div>
-          <div class="grid grid-cols-1 sm:grid-cols-12 gap-2">
-            <input id="log-search" type="search" class="input-field sm:col-span-4" placeholder="Cari petugas, target, atau keterangan..." />
-            <select id="log-action" class="input-field sm:col-span-3">
-              <option value="ALL">Semua Aksi</option>
-              ${distinctActions.map((act) => `<option value="${escapeHtml(act)}">${escapeHtml(act)}</option>`).join('')}
-            </select>
-            <input id="log-from" type="date" class="input-field sm:col-span-2" title="Dari tanggal" />
-            <input id="log-to" type="date" class="input-field sm:col-span-3" title="Sampai tanggal" />
-          </div>
-          <div class="overflow-x-auto">
-            <table class="w-full text-xs">
-              <thead>
-                <tr class="border-b border-slate-200 uppercase text-slate-500">
-                  <th class="py-2 px-2 text-left">Waktu</th>
-                  <th class="py-2 px-2 text-left">Petugas</th>
-                  <th class="py-2 px-2 text-left">Aksi</th>
-                  <th class="py-2 px-2 text-left">Target</th>
-                  <th class="py-2 px-2 text-left">Keterangan</th>
-                </tr>
-              </thead>
-              <tbody id="audit-logs-tbody"></tbody>
-            </table>
-          </div>
-        </div>
+        <div id="role-shift-editor-host"></div>
       </div>
     `;
 
     renderRoleShiftEditorDom();
+  }
 
-    host.querySelector('#ann-form')?.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const active = host.querySelector('#ann-active').checked;
-      const level = host.querySelector('#ann-level').value;
-      const message = host.querySelector('#ann-message').value;
-      try {
-        const saved = await saveAnnouncement({ active, level, message }, currentUser);
-        await recordAuditLog(
-          { action: 'UPDATE_ANNOUNCEMENT', target: 'announcement', detail: saved.active ? saved.message : 'Dinonaktifkan' },
-          currentUser
-        );
-        callbacks.onAnnouncementUpdated?.(saved);
-        callbacks.onToast('Pengumuman sistem berhasil diperbarui.', 'success');
-      } catch (err) {
-        callbacks.onToast(err?.message || 'Gagal menyimpan pengumuman.', 'error');
+  // ==================== 5. MASTER DATA: AUDIT LOG ====================
+  async function renderAuditSection(host) {
+    host.innerHTML = `<div class="card p-6 text-center text-sm text-slate-500">Memuat audit log aktivitas...</div>`;
+    const logs = await getAuditLogs(200).catch(() => []);
+
+    const logFilter = {
+      search: '',
+      action: 'ALL',
+      dateFrom: '',
+      dateTo: ''
+    };
+    const distinctActions = [...new Set(logs.map((l) => l.action).filter(Boolean))].sort();
+
+    function getFilteredLogs() {
+      const q = logFilter.search.trim().toLowerCase();
+      return logs.filter((l) => {
+        if (logFilter.action !== 'ALL' && l.action !== logFilter.action) return false;
+        const isoDate = l.timestamp ? String(l.timestamp).slice(0, 10) : '';
+        if (logFilter.dateFrom && isoDate && isoDate < logFilter.dateFrom) return false;
+        if (logFilter.dateTo && isoDate && isoDate > logFilter.dateTo) return false;
+        if (q) {
+          const hay = `${l.actorName || ''} ${l.actorRole || ''} ${l.action || ''} ${l.target || ''} ${l.detail || ''}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+    }
+
+    function renderAuditTableDom() {
+      const tbody = host.querySelector('#audit-logs-tbody');
+      const mobileList = host.querySelector('#audit-logs-mobile');
+      const countEl = host.querySelector('#audit-logs-count');
+      const filtered = getFilteredLogs();
+      if (countEl) countEl.textContent = `${filtered.length} / ${logs.length}`;
+
+      if (tbody) {
+        if (filtered.length === 0) {
+          tbody.innerHTML = `<tr><td colspan="5" class="py-6 text-center text-slate-500">Tidak ada aktivitas yang cocok dengan filter.</td></tr>`;
+        } else {
+          tbody.innerHTML = filtered
+            .map((l) => {
+              const dt = l.timestamp ? new Date(l.timestamp).toLocaleString('id-ID') : '-';
+              return `
+                <tr class="border-b border-slate-100">
+                  <td class="py-2 px-2 whitespace-nowrap text-slate-500">${escapeHtml(dt)}</td>
+                  <td class="py-2 px-2 font-medium text-slate-800">${escapeHtml(l.actorName || '-')} <span class="text-[10px] uppercase text-slate-400">(${escapeHtml(l.actorRole || '')})</span></td>
+                  <td class="py-2 px-2"><span class="badge-slate">${escapeHtml(l.action || '-')}</span></td>
+                  <td class="py-2 px-2 font-mono text-slate-600">${escapeHtml(l.target || '-')}</td>
+                  <td class="py-2 px-2 text-slate-600">${escapeHtml(l.detail || '-')}</td>
+                </tr>
+              `;
+            })
+            .join('');
+        }
       }
-    });
+
+      if (mobileList) {
+        if (filtered.length === 0) {
+          mobileList.innerHTML = `<div class="py-6 text-center text-xs text-slate-500">Tidak ada aktivitas yang cocok dengan filter.</div>`;
+        } else {
+          mobileList.innerHTML = filtered
+            .map((l) => {
+              const dt = l.timestamp ? new Date(l.timestamp).toLocaleString('id-ID') : '-';
+              return `
+                <div class="rounded-xl border border-slate-200 bg-slate-50/50 p-3 space-y-1.5 text-xs">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="badge-slate">${escapeHtml(l.action || '-')}</span>
+                    <span class="text-[11px] text-slate-500">${escapeHtml(dt)}</span>
+                  </div>
+                  <div class="font-semibold text-slate-800">
+                    ${escapeHtml(l.actorName || '-')}
+                    <span class="text-[10px] uppercase text-slate-400 font-normal">(${escapeHtml(l.actorRole || '')})</span>
+                  </div>
+                  <div class="text-[11px] text-slate-600 break-words">
+                    <span class="font-mono text-slate-500">${escapeHtml(l.target || '-')}</span>
+                    ${l.detail ? ` — ${escapeHtml(l.detail)}` : ''}
+                  </div>
+                </div>
+              `;
+            })
+            .join('');
+        }
+      }
+    }
+
+    host.innerHTML = `
+      <div class="card p-4 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
+          <div class="flex items-center gap-2">
+            <h3 class="text-sm font-bold text-slate-800">Audit Log Aktivitas Terbaru</h3>
+            <span id="audit-logs-count" class="badge-slate">${logs.length} / ${logs.length}</span>
+          </div>
+          <div class="flex flex-wrap gap-1.5 w-full sm:w-auto">
+            <button type="button" id="btn-export-logs-csv" class="btn-secondary touch-manipulation flex-1 sm:flex-none text-xs px-3 py-2 sm:py-1">Unduh CSV</button>
+            <button type="button" id="btn-refresh-logs" class="btn-secondary touch-manipulation flex-1 sm:flex-none text-xs px-3 py-2 sm:py-1">Muat Ulang</button>
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-12 gap-2">
+          <input id="log-search" type="search" class="input-field sm:col-span-4" placeholder="Cari petugas, target, atau keterangan..." />
+          <select id="log-action" class="input-field sm:col-span-3">
+            <option value="ALL">Semua Aksi</option>
+            ${distinctActions.map((act) => `<option value="${escapeHtml(act)}">${escapeHtml(act)}</option>`).join('')}
+          </select>
+          <input id="log-from" type="date" class="input-field sm:col-span-2" title="Dari tanggal" />
+          <input id="log-to" type="date" class="input-field sm:col-span-3" title="Sampai tanggal" />
+        </div>
+        <div id="audit-logs-mobile" class="md:hidden space-y-2"></div>
+        <div class="hidden md:block overflow-x-auto">
+          <table class="w-full text-xs">
+            <thead>
+              <tr class="border-b border-slate-200 uppercase text-slate-500">
+                <th class="py-2 px-2 text-left">Waktu</th>
+                <th class="py-2 px-2 text-left">Petugas</th>
+                <th class="py-2 px-2 text-left">Aksi</th>
+                <th class="py-2 px-2 text-left">Target</th>
+                <th class="py-2 px-2 text-left">Keterangan</th>
+              </tr>
+            </thead>
+            <tbody id="audit-logs-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    `;
 
     renderAuditTableDom();
 
@@ -2052,13 +2060,240 @@ export function renderAdminView(container, state, callbacks) {
       downloadAuditLogsCsv(filtered, `audit-log_${getTodayISO()}.csv`);
       callbacks.onToast(`${filtered.length} baris audit log berhasil diekspor ke CSV.`, 'success');
     });
+    host.querySelector('#btn-refresh-logs')?.addEventListener('click', () => renderAuditSection(host));
+  }
+
+  // ==================== 6. MASTER DATA: PENGUMUMAN ====================
+  async function renderAnnouncementSection(host) {
+    host.innerHTML = `<div class="card p-6 text-center text-sm text-slate-500">Memuat pengaturan pengumuman...</div>`;
+    const ann = await getAnnouncement();
+
+    host.innerHTML = `
+      <div class="card p-4 space-y-3 max-w-2xl">
+        <h3 class="text-sm font-bold text-slate-800 border-b border-slate-100 pb-2">Banner Pengumuman Sistem (Broadcast)</h3>
+        <p class="text-xs text-slate-500">Pesan ini akan tampil di bagian atas aplikasi seluruh user yang login.</p>
+        <form id="ann-form" class="space-y-3">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+            <label class="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer py-1">
+              <input id="ann-active" type="checkbox" class="w-5 h-5 sm:w-4 sm:h-4 rounded text-teal-600" ${ann.active ? 'checked' : ''} />
+              <span>Tampilkan Banner Pengumuman</span>
+            </label>
+            <div>
+              <select id="ann-level" class="input-field">
+                <option value="info" ${ann.level === 'info' ? 'selected' : ''}>Info (Teal / Biru)</option>
+                <option value="warning" ${ann.level === 'warning' ? 'selected' : ''}>Peringatan (Kuning)</option>
+                <option value="danger" ${ann.level === 'danger' ? 'selected' : ''}>Penting / Mendesak (Merah)</option>
+              </select>
+            </div>
+          </div>
+          <div>
+            <textarea id="ann-message" rows="3" class="input-field" placeholder="Contoh: Batas akhir verifikasi laporan bulanan tgl 2 pukul 12.00 WIB.">${escapeHtml(ann.message || '')}</textarea>
+          </div>
+          <button type="submit" class="btn-primary touch-manipulation w-full sm:w-auto py-2.5 sm:py-2 text-xs sm:text-sm">Simpan Pengumuman</button>
+        </form>
+      </div>
+    `;
+
+    host.querySelector('#ann-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const active = host.querySelector('#ann-active').checked;
+      const level = host.querySelector('#ann-level').value;
+      const message = host.querySelector('#ann-message').value;
+      try {
+        const saved = await saveAnnouncement({ active, level, message }, currentUser);
+        await recordAuditLog(
+          { action: 'UPDATE_ANNOUNCEMENT', target: 'announcement', detail: saved.active ? saved.message : 'Dinonaktifkan' },
+          currentUser
+        );
+        callbacks.onAnnouncementUpdated?.(saved);
+        callbacks.onToast('Pengumuman sistem berhasil diperbarui.', 'success');
+      } catch (err) {
+        callbacks.onToast(err?.message || 'Gagal menyimpan pengumuman.', 'error');
+      }
+    });
+  }
+
+  // ==================== 7. MASTER DATA: BACKUP & RESTORE ====================
+  async function renderBackupSection(host) {
+    let historyItems = [];
+    let historyTypeFilter = 'ALL';
+
+    function formatBackupDateTime(ts) {
+      if (!ts) return '-';
+      const dt = new Date(ts);
+      if (Number.isNaN(dt.getTime())) return String(ts);
+      return dt.toLocaleString('id-ID', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit'
+      });
+    }
+
+    function renderHistoryDom() {
+      const tbody = host.querySelector('#backup-history-tbody');
+      const mobileList = host.querySelector('#backup-history-mobile');
+      const countEl = host.querySelector('#backup-history-count');
+
+      const filtered = historyItems.filter((item) => {
+        if (historyTypeFilter === 'ALL') return true;
+        return item.type === historyTypeFilter;
+      });
+
+      if (countEl) countEl.textContent = `${filtered.length} / ${historyItems.length}`;
+
+      if (tbody) {
+        if (filtered.length === 0) {
+          tbody.innerHTML = `<tr><td colspan="5" class="py-6 text-center text-slate-500">Belum ada riwayat backup atau restore.</td></tr>`;
+        } else {
+          tbody.innerHTML = filtered
+            .map((item) => {
+              const isRestore = item.type === 'restore';
+              const typeBadge = isRestore
+                ? `<span class="inline-flex items-center rounded-full bg-amber-100 text-amber-800 px-2 py-0.5 text-[11px] font-semibold">Restore</span>`
+                : `<span class="inline-flex items-center rounded-full bg-teal-100 text-teal-800 px-2 py-0.5 text-[11px] font-semibold">Backup</span>`;
+              const formatTag = item.format
+                ? `<span class="ml-1 text-[10px] font-mono text-slate-500">${escapeHtml(item.format)}</span>`
+                : '';
+              return `
+                <tr class="border-b border-slate-100">
+                  <td class="py-2.5 px-2 whitespace-nowrap text-slate-700">${escapeHtml(formatBackupDateTime(item.timestamp))}</td>
+                  <td class="py-2.5 px-2 whitespace-nowrap">${typeBadge}${formatTag}</td>
+                  <td class="py-2.5 px-2 font-medium text-slate-800">
+                    ${escapeHtml(item.actorName || '-')}
+                    <span class="text-[10px] uppercase text-slate-400">(${escapeHtml(item.actorRole || '-')})</span>
+                  </td>
+                  <td class="py-2.5 px-2 whitespace-nowrap font-mono text-slate-600">${escapeHtml(item.ipAddress || '-')}</td>
+                  <td class="py-2.5 px-2 text-slate-600">${escapeHtml(item.detail || item.target || '-')}</td>
+                </tr>
+              `;
+            })
+            .join('');
+        }
+      }
+
+      if (mobileList) {
+        if (filtered.length === 0) {
+          mobileList.innerHTML = `<div class="py-6 text-center text-xs text-slate-500">Belum ada riwayat backup atau restore.</div>`;
+        } else {
+          mobileList.innerHTML = filtered
+            .map((item) => {
+              const isRestore = item.type === 'restore';
+              const typeBadge = isRestore
+                ? `<span class="inline-flex items-center rounded-full bg-amber-100 text-amber-800 px-2 py-0.5 text-[11px] font-semibold">Restore</span>`
+                : `<span class="inline-flex items-center rounded-full bg-teal-100 text-teal-800 px-2 py-0.5 text-[11px] font-semibold">Backup</span>`;
+              const formatTag = item.format
+                ? `<span class="text-[10px] font-mono text-slate-500">${escapeHtml(item.format)}</span>`
+                : '';
+              return `
+                <div class="rounded-xl border border-slate-200 bg-slate-50/50 p-3 space-y-1.5 text-xs">
+                  <div class="flex items-center justify-between gap-2">
+                    <div class="flex items-center gap-1.5">${typeBadge}${formatTag}</div>
+                    <span class="text-[11px] text-slate-500">${escapeHtml(formatBackupDateTime(item.timestamp))}</span>
+                  </div>
+                  <div class="font-semibold text-slate-800">
+                    ${escapeHtml(item.actorName || '-')}
+                    <span class="text-[10px] uppercase text-slate-400 font-normal">(${escapeHtml(item.actorRole || '-')})</span>
+                  </div>
+                  <div class="flex items-center gap-1.5 text-[11px] text-slate-600">
+                    <span class="text-slate-400">IP:</span>
+                    <span class="font-mono text-slate-700">${escapeHtml(item.ipAddress || '-')}</span>
+                  </div>
+                  ${
+                    item.detail || item.target
+                      ? `<div class="text-[11px] text-slate-600 break-words">${escapeHtml(item.detail || item.target)}</div>`
+                      : ''
+                  }
+                </div>
+              `;
+            })
+            .join('');
+        }
+      }
+    }
+
+    async function loadBackupHistory() {
+      const mobileList = host.querySelector('#backup-history-mobile');
+      const tbody = host.querySelector('#backup-history-tbody');
+      if (mobileList) {
+        mobileList.innerHTML = `<div class="py-4 text-center text-xs text-slate-500">Memuat riwayat backup & restore...</div>`;
+      }
+      if (tbody) {
+        tbody.innerHTML = `<tr><td colspan="5" class="py-4 text-center text-slate-500">Memuat riwayat backup & restore...</td></tr>`;
+      }
+      historyItems = await getBackupRestoreHistory(100).catch(() => []);
+      renderHistoryDom();
+    }
+
+    host.innerHTML = `
+      <div class="space-y-4">
+        <div class="card p-4 space-y-3 max-w-xl">
+          <h3 class="text-sm font-bold text-slate-800 border-b border-slate-100 pb-2">Backup & Restore Database</h3>
+          <p class="text-xs text-slate-500">
+            Unduh salinan lengkap (laporan, ruangan, user, roster jaga, jam jaga, pengumuman & audit log) atau pulihkan data dari file backup JSON.
+          </p>
+          <div class="space-y-2 pt-1">
+            <button type="button" id="btn-backup-json" class="btn-primary touch-manipulation w-full py-2.5 sm:py-2 text-xs sm:text-sm">Unduh Backup Lengkap (JSON)</button>
+            <button type="button" id="btn-backup-csv" class="btn-secondary touch-manipulation w-full py-2.5 sm:py-2 text-xs sm:text-sm">Unduh Semua Laporan Shift (CSV)</button>
+          </div>
+          <div class="border-t border-slate-100 pt-2.5 space-y-1.5">
+            <label class="label-field mb-0">Restore dari File Backup (JSON)</label>
+            <input id="restore-json-file" type="file" accept=".json,application/json" class="block w-full text-xs text-slate-600 file:mr-2 file:py-2 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-amber-50 file:text-amber-800 hover:file:bg-amber-100" />
+            <div id="restore-json-result" class="hidden text-xs rounded-lg p-2.5"></div>
+          </div>
+        </div>
+
+        <div class="card p-4 space-y-3">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-2">
+            <div class="flex items-center gap-2">
+              <h3 class="text-sm font-bold text-slate-800">Riwayat Backup & Restore</h3>
+              <span id="backup-history-count" class="badge-slate">0 / 0</span>
+            </div>
+            <div class="flex items-center gap-2 w-full sm:w-auto">
+              <select id="backup-history-filter" class="input-field py-2 sm:py-1 text-base sm:text-xs flex-1 sm:w-40">
+                <option value="ALL">Semua Jenis</option>
+                <option value="backup">Backup</option>
+                <option value="restore">Restore</option>
+              </select>
+              <button type="button" id="btn-refresh-backup-history" class="btn-secondary touch-manipulation shrink-0 text-xs px-3 py-2 sm:py-1">Muat Ulang</button>
+            </div>
+          </div>
+          <div id="backup-history-mobile" class="md:hidden space-y-2"></div>
+          <div class="hidden md:block overflow-x-auto">
+            <table class="w-full text-xs">
+              <thead>
+                <tr class="border-b border-slate-200 uppercase text-slate-500">
+                  <th class="py-2 px-2 text-left">Tanggal &amp; Jam</th>
+                  <th class="py-2 px-2 text-left">Jenis</th>
+                  <th class="py-2 px-2 text-left">Nama Pelaku</th>
+                  <th class="py-2 px-2 text-left">IP</th>
+                  <th class="py-2 px-2 text-left">Keterangan</th>
+                </tr>
+              </thead>
+              <tbody id="backup-history-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    `;
+
+    host.querySelector('#backup-history-filter')?.addEventListener('change', (e) => {
+      historyTypeFilter = e.target.value;
+      renderHistoryDom();
+    });
+
+    host.querySelector('#btn-refresh-backup-history')?.addEventListener('click', () => {
+      loadBackupHistory();
+    });
 
     host.querySelector('#btn-backup-json')?.addEventListener('click', async (e) => {
       const btn = e.currentTarget;
       btn.disabled = true;
       btn.textContent = 'Menyiapkan Backup...';
       try {
-        const [allReports, allUsers, allRosters, latestScheds, latestRoleScheds, latestAnn, latestLogs] =
+        const [allReports, allUsers, allRosters, latestScheds, latestRoleScheds, latestAnn, latestLogs, clientIp] =
           await Promise.all([
             queryShiftReports({ unitId: 'ALL' }, currentUser),
             listUsers(),
@@ -2066,7 +2301,8 @@ export function renderAdminView(container, state, callbacks) {
             getShiftSchedules(),
             getRoleShiftSchedules(),
             getAnnouncement(),
-            getAuditLogs(500).catch(() => [])
+            getAuditLogs(500).catch(() => []),
+            getClientIpAddress()
           ]);
         const payload = {
           version: 5,
@@ -2085,16 +2321,32 @@ export function renderAdminView(container, state, callbacks) {
           },
           audit_logs: latestLogs
         };
-        downloadJsonBackup(payload, `backup-pjlp_${getTodayISO()}.json`);
-        await recordAuditLog(
-          {
-            action: 'BACKUP_JSON',
-            target: 'all_collections',
-            detail: `${allReports.length} laporan, ${allUsers.length} user, ${Object.keys(allRosters).length} roster`
-          },
-          currentUser
-        );
+        const fileName = `backup-pjlp_${getTodayISO()}.json`;
+        const detailText = `${fileName} (${allReports.length} laporan, ${allUsers.length} user, ${Object.keys(allRosters).length} roster)`;
+        downloadJsonBackup(payload, fileName);
+        await Promise.all([
+          recordAuditLog(
+            {
+              action: 'BACKUP_JSON',
+              target: 'all_collections',
+              detail: detailText,
+              ipAddress: clientIp
+            },
+            currentUser
+          ),
+          recordBackupRestoreHistory(
+            {
+              type: 'backup',
+              format: 'JSON',
+              target: fileName,
+              detail: detailText,
+              ipAddress: clientIp
+            },
+            currentUser
+          )
+        ]);
         callbacks.onToast('Backup JSON lengkap berhasil diunduh.', 'success');
+        await loadBackupHistory();
       } catch (err) {
         callbacks.onToast(err?.message || 'Gagal membuat backup.', 'error');
       } finally {
@@ -2158,20 +2410,37 @@ export function renderAdminView(container, state, callbacks) {
       resultBox.textContent = 'Memulihkan data backup...';
 
       try {
-        const sum = await restoreSystemBackup(parsed, currentUser, {
-          saveRoleConfig,
-          saveInstallation,
-          saveUnitConfig,
-          restoreRostersMap
-        });
-        await recordAuditLog(
-          {
-            action: 'RESTORE_JSON',
-            target: file.name,
-            detail: `${sum.roles} role, ${sum.installations} instalasi, ${sum.units} ruangan, ${sum.reports} laporan, ${sum.rosters} roster, ${sum.settings} pengaturan`
-          },
-          currentUser
-        );
+        const [sum, clientIp] = await Promise.all([
+          restoreSystemBackup(parsed, currentUser, {
+            saveRoleConfig,
+            saveInstallation,
+            saveUnitConfig,
+            restoreRostersMap
+          }),
+          getClientIpAddress()
+        ]);
+        const detailText = `${file.name} (${sum.roles} role, ${sum.installations} instalasi, ${sum.units} ruangan, ${sum.reports} laporan, ${sum.rosters} roster, ${sum.settings} pengaturan)`;
+        await Promise.all([
+          recordAuditLog(
+            {
+              action: 'RESTORE_JSON',
+              target: file.name,
+              detail: detailText,
+              ipAddress: clientIp
+            },
+            currentUser
+          ),
+          recordBackupRestoreHistory(
+            {
+              type: 'restore',
+              format: 'JSON',
+              target: file.name,
+              detail: detailText,
+              ipAddress: clientIp
+            },
+            currentUser
+          )
+        ]);
         await Promise.all([
           callbacks.onRefreshRoles?.(),
           callbacks.onRefreshInstallations?.(),
@@ -2183,6 +2452,7 @@ export function renderAdminView(container, state, callbacks) {
         resultBox.className = 'text-xs rounded-lg p-2.5 bg-emerald-50 text-emerald-800 border border-emerald-200';
         resultBox.textContent = `Restore selesai: ${sum.roles} role, ${sum.installations} instalasi, ${sum.units} ruangan, ${sum.reports} laporan, ${sum.rosters} roster, ${sum.settings} pengaturan dipulihkan.`;
         callbacks.onToast('Restore backup JSON berhasil.', 'success');
+        await loadBackupHistory();
       } catch (err) {
         resultBox.className = 'text-xs rounded-lg p-2.5 bg-rose-50 text-rose-700 border border-rose-200';
         resultBox.textContent = err?.message || 'Gagal melakukan restore backup.';
@@ -2196,13 +2466,36 @@ export function renderAdminView(container, state, callbacks) {
       const btn = e.currentTarget;
       btn.disabled = true;
       try {
-        const allReports = await queryShiftReports({ unitId: 'ALL' }, currentUser);
-        downloadReportsListCsv(allReports, `backup-laporan-shift_${getTodayISO()}.csv`);
-        await recordAuditLog(
-          { action: 'BACKUP_CSV', target: 'shift_reports', detail: `${allReports.length} laporan` },
-          currentUser
-        );
+        const [allReports, clientIp] = await Promise.all([
+          queryShiftReports({ unitId: 'ALL' }, currentUser),
+          getClientIpAddress()
+        ]);
+        const fileName = `backup-laporan-shift_${getTodayISO()}.csv`;
+        const detailText = `${fileName} (${allReports.length} laporan)`;
+        downloadReportsListCsv(allReports, fileName);
+        await Promise.all([
+          recordAuditLog(
+            {
+              action: 'BACKUP_CSV',
+              target: 'shift_reports',
+              detail: detailText,
+              ipAddress: clientIp
+            },
+            currentUser
+          ),
+          recordBackupRestoreHistory(
+            {
+              type: 'backup',
+              format: 'CSV',
+              target: fileName,
+              detail: detailText,
+              ipAddress: clientIp
+            },
+            currentUser
+          )
+        ]);
         callbacks.onToast('Backup CSV semua laporan berhasil diunduh.', 'success');
+        await loadBackupHistory();
       } catch (err) {
         callbacks.onToast(err?.message || 'Gagal mengunduh CSV.', 'error');
       } finally {
@@ -2210,22 +2503,32 @@ export function renderAdminView(container, state, callbacks) {
       }
     });
 
-    host.querySelector('#btn-refresh-logs')?.addEventListener('click', () => renderSystemSection(host));
+    await loadBackupHistory();
   }
 
   container.innerHTML = `
     <div class="space-y-4">
-      <div class="card p-2 flex flex-wrap gap-1.5 w-full sm:w-fit">
-        <button type="button" data-sub="monitoring" class="adm-sub-btn ${activeSubTab === 'monitoring' ? 'btn-primary' : 'btn-secondary'} text-xs">Monitoring Harian</button>
-        <button type="button" data-sub="installations" class="adm-sub-btn ${activeSubTab === 'installations' ? 'btn-primary' : 'btn-secondary'} text-xs">Master Instalasi</button>
-        <button type="button" data-sub="units" class="adm-sub-btn ${activeSubTab === 'units' ? 'btn-primary' : 'btn-secondary'} text-xs">Master Ruangan</button>
-        <button type="button" data-sub="users" class="adm-sub-btn ${activeSubTab === 'users' ? 'btn-primary' : 'btn-secondary'} text-xs">Kelola User</button>
-        <button type="button" data-sub="tokens" class="adm-sub-btn ${activeSubTab === 'tokens' ? 'btn-primary' : 'btn-secondary'} text-xs">
-          <span>Token &amp; Validasi</span>
-          <span id="adm-pending-badge" class="hidden ml-1 inline-flex items-center justify-center rounded-full bg-amber-500 text-white text-[10px] font-bold px-1.5 py-0.2 min-w-[18px]">0</span>
-        </button>
-        <button type="button" data-sub="roles" class="adm-sub-btn ${activeSubTab === 'roles' ? 'btn-primary' : 'btn-secondary'} text-xs">Manajemen Role</button>
-        <button type="button" data-sub="system" class="adm-sub-btn ${activeSubTab === 'system' ? 'btn-primary' : 'btn-secondary'} text-xs">Jam Jaga, Pengumuman & Backup</button>
+      <div class="card p-2 flex flex-nowrap sm:flex-wrap overflow-x-auto gap-1.5 w-full sm:w-fit">
+        ${sectionTabs
+          .map(
+            (tab) => `
+          <button
+            type="button"
+            data-sub="${tab.id}"
+            class="adm-sub-btn whitespace-nowrap shrink-0 touch-manipulation py-2.5 sm:py-1.5 ${
+              activeSubTab === tab.id ? 'btn-primary' : 'btn-secondary'
+            } text-xs"
+          >
+            <span>${escapeHtml(tab.label)}</span>
+            ${
+              tab.hasPendingBadge
+                ? `<span id="adm-pending-badge" class="hidden ml-1 inline-flex items-center justify-center rounded-full bg-amber-500 text-white text-[10px] font-bold px-1.5 py-0.2 min-w-[18px]">0</span>`
+                : ''
+            }
+          </button>
+        `
+          )
+          .join('')}
       </div>
       <div id="admin-subcontent"></div>
     </div>
@@ -2234,9 +2537,12 @@ export function renderAdminView(container, state, callbacks) {
   container.querySelectorAll('.adm-sub-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       activeSubTab = btn.dataset.sub;
+      state.adminSubTabs[sectionKey] = activeSubTab;
       state.adminSubTab = activeSubTab;
       container.querySelectorAll('.adm-sub-btn').forEach((b) => {
-        b.className = b.dataset.sub === activeSubTab ? 'adm-sub-btn btn-primary text-xs' : 'adm-sub-btn btn-secondary text-xs';
+        b.className = `adm-sub-btn whitespace-nowrap shrink-0 touch-manipulation py-2.5 sm:py-1.5 ${
+          b.dataset.sub === activeSubTab ? 'btn-primary' : 'btn-secondary'
+        } text-xs`;
       });
       renderSubContent();
     });
@@ -2244,8 +2550,8 @@ export function renderAdminView(container, state, callbacks) {
 
   renderSubContent();
 
-  // Muat badge jumlah pendaftar guest yang menunggu validasi
-  if (activeSubTab !== 'tokens') {
+  // Muat badge jumlah pendaftar guest yang menunggu validasi pada tab Master Users
+  if (sectionKey === 'admin_users' && activeSubTab !== 'tokens') {
     listUsers()
       .then((list) => {
         const pendingCnt = list.filter(

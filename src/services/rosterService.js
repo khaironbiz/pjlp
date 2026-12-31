@@ -253,9 +253,10 @@ export async function saveRosterDate({ date, shifts, note = '', roleId = 'superv
   }
 
   const all = readLocalRosters();
-  all[docId] = payload;
+  const prev = all[docId] || {};
+  all[docId] = { ...prev, ...payload };
   writeLocalRosters(all);
-  return payload;
+  return all[docId];
 }
 
 export async function deleteRosterDate(date, roleId = 'supervisor') {
@@ -369,6 +370,91 @@ export async function saveShiftRoomAssignments(
     updatedAt: new Date().toISOString()
   };
   all[date] = updated;
+  writeLocalRosters(all);
+  return updated;
+}
+
+export function getUserShiftConfirmation(rosterDoc, shiftCode, uid) {
+  if (!rosterDoc?.confirmations || !shiftCode || !uid) return null;
+  const shiftMap = rosterDoc.confirmations[shiftCode];
+  if (!shiftMap || typeof shiftMap !== 'object') return null;
+  return shiftMap[uid] || null;
+}
+
+export async function saveRosterAttendanceConfirmation(
+  { date, roleId = 'supervisor', shiftCode, status = 'confirmed', reason = '' },
+  currentUser
+) {
+  if (!date || !shiftCode) throw new Error('Tanggal dan shift wajib ditentukan.');
+  if (!currentUser?.uid) throw new Error('Pengguna tidak valid.');
+  const normalizedStatus = status === 'declined' ? 'declined' : 'confirmed';
+  const targetRole = normalizeRosterRoleId(roleId);
+  const docId = getRosterDocId(date, targetRole);
+  const actorUid = currentUser.uid;
+  const actorName = currentUser.displayName || currentUser.username || 'Petugas';
+  const cleanReason = String(reason || '').trim().slice(0, 300);
+
+  const applyToDoc = (docData) => {
+    if (!docData) {
+      throw new Error('Jadwal roster untuk tanggal ini tidak ditemukan.');
+    }
+    const scheduled = normalizeShiftSlots(docData.shifts?.[shiftCode]);
+    if (!scheduled.some((s) => s.uid === actorUid)) {
+      throw new Error('Anda tidak terjadwal jaga pada tanggal dan shift ini.');
+    }
+    const prevConfirmations = docData.confirmations || {};
+    const prevShiftMap = { ...(prevConfirmations[shiftCode] || {}) };
+    const nowIso = new Date().toISOString();
+    prevShiftMap[actorUid] = {
+      uid: actorUid,
+      name: actorName,
+      status: normalizedStatus,
+      reason: normalizedStatus === 'declined' ? cleanReason : '',
+      confirmedAt: nowIso
+    };
+    return {
+      nextConfirmations: {
+        ...prevConfirmations,
+        [shiftCode]: prevShiftMap
+      },
+      nowIso
+    };
+  };
+
+  if (isFirebaseConfigured && db) {
+    const ref = doc(db, 'shift_rosters', docId);
+    let updatedDoc = null;
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      const data = snap.exists() ? snap.data() : null;
+      const { nextConfirmations, nowIso } = applyToDoc(data);
+      tx.update(ref, {
+        confirmations: nextConfirmations,
+        updatedAt: nowIso,
+        serverUpdatedAt: serverTimestamp()
+      });
+      updatedDoc = {
+        date,
+        roleId: targetRole,
+        ...data,
+        confirmations: nextConfirmations,
+        updatedAt: nowIso
+      };
+    });
+    return updatedDoc;
+  }
+
+  const all = readLocalRosters();
+  const data = all[docId];
+  const { nextConfirmations, nowIso } = applyToDoc(data);
+  const updated = {
+    ...data,
+    date,
+    roleId: targetRole,
+    confirmations: nextConfirmations,
+    updatedAt: nowIso
+  };
+  all[docId] = updated;
   writeLocalRosters(all);
   return updated;
 }

@@ -14,15 +14,22 @@ import {
   canViewAllSupervisors,
   userHasAnyRole
 } from '../services/authService.js';
-import { confirmDialog } from '../utils/dialog.js';
+import { attendanceConfirmationDialog, confirmDialog } from '../utils/dialog.js';
+import {
+  getDailyActivityPlansForUserDate,
+  getRoleTasks
+} from '../services/activityService.js';
+import { renderDailyActivityPlanCard } from './dailyPlanView.js';
 import { ROSTER_ROLES } from '../services/roleService.js';
 import {
   deleteRosterDate,
   getMonthlyRosters,
   getRosterByDate,
   getUserScheduledShifts,
+  getUserShiftConfirmation,
   getYearlyRosters,
   normalizeShiftSlots,
+  saveRosterAttendanceConfirmation,
   saveRosterDate,
   saveShiftRoomAssignments
 } from '../services/rosterService.js';
@@ -52,6 +59,23 @@ function getDaysInMonth(year, month) {
     });
   }
   return days;
+}
+
+function renderConfirmationBadge(conf, { showPending = false } = {}) {
+  if (conf?.status === 'confirmed') {
+    const timeStr = conf.confirmedAt
+      ? new Date(conf.confirmedAt).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
+      : '';
+    return `<span class="inline-flex items-center rounded-full bg-emerald-100 text-emerald-800 px-2 py-0.5 text-[10px] font-semibold" title="Terkonfirmasi hadir${timeStr ? ` pukul ${timeStr}` : ''}">✓ Hadir${timeStr ? ` (${escapeHtml(timeStr)})` : ''}</span>`;
+  }
+  if (conf?.status === 'declined') {
+    const reasonText = conf.reason ? ` — ${conf.reason}` : '';
+    return `<span class="inline-flex items-center rounded-full bg-rose-100 text-rose-800 px-2 py-0.5 text-[10px] font-semibold" title="Tidak hadir${escapeHtml(reasonText)}">✗ Tidak Hadir</span>`;
+  }
+  if (showPending) {
+    return `<span class="inline-flex items-center rounded-full bg-amber-100 text-amber-800 px-2 py-0.5 text-[10px] font-semibold">Belum Konfirmasi</span>`;
+  }
+  return '';
 }
 
 function getShiftBadgeClass(code, idx = 0) {
@@ -96,6 +120,8 @@ function downloadRosterCsv(days, rosterMap, year, month, resolveSlotNames, roleM
 export function renderRosterView(container, state, callbacks) {
   const { currentUser, users = [], units = [] } = state;
   const canEdit = canManageRoster(currentUser);
+  const isPersonalRosterOnly =
+    !canEdit && !canViewAllSupervisors(currentUser) && currentUser.role !== 'supervisor';
   const activeUnits = units.filter((u) => u.active !== false);
   const unitNamesMap = Object.fromEntries(activeUnits.map((u) => [u.unitId, u.name]));
 
@@ -128,6 +154,7 @@ export function renderRosterView(container, state, callbacks) {
   }
 
   const defaultRoleId = (() => {
+    if (isPersonalRosterOnly) return currentUser.role;
     if (canEdit || canViewAllSupervisors(currentUser)) return 'supervisor';
     const matched = ROSTER_ROLES.find((r) => userHasAnyRole(currentUser, [r.roleId]));
     return matched ? matched.roleId : 'supervisor';
@@ -135,6 +162,488 @@ export function renderRosterView(container, state, callbacks) {
 
   const todayISO = getTodayISO();
   const [initY, initM] = todayISO.split('-').map(Number);
+
+  // ==================== MODE KHUSUS MY ROSTER (ASPER, CLEANER, PORTER, DLL.) ====================
+  if (isPersonalRosterOnly) {
+    const myRoleMeta = getRoleMeta(currentUser.role);
+    const myState = {
+      year: initY,
+      month: initM,
+      onlyScheduled: false
+    };
+    const years = [initY - 1, initY, initY + 1, initY + 2];
+    let myRosterMap = {};
+    let myShiftsCfg = DEFAULT_ROLE_SHIFT_LIST;
+    let myRoleTasks = [];
+    let myTodayPlansByShift = {};
+
+    async function loadMyRoster() {
+      const bodyHost = container.querySelector('#my-roster-body');
+      if (!bodyHost) return;
+      bodyHost.innerHTML = `<div class="card p-8 text-center text-sm text-slate-500">Memuat jadwal My Roster Anda...</div>`;
+      try {
+        const [allScheds, monthMap, roleTasks, todayPlans] = await Promise.all([
+          getRoleShiftSchedules(),
+          getMonthlyRosters(myState.year, myState.month, currentUser.role),
+          getRoleTasks(currentUser.role).catch(() => []),
+          getDailyActivityPlansForUserDate({
+            date: todayISO,
+            roleId: currentUser.role,
+            uid: currentUser.uid
+          }).catch(() => ({}))
+        ]);
+        myShiftsCfg = getShiftsForRole(currentUser.role, allScheds);
+        myRosterMap = monthMap || {};
+        myRoleTasks = roleTasks || [];
+        myTodayPlansByShift = todayPlans || {};
+        renderMyRosterBody(bodyHost);
+      } catch (err) {
+        bodyHost.innerHTML = `<div class="card p-6 text-sm text-rose-700">${escapeHtml(err?.message || 'Gagal memuat My Roster.')}</div>`;
+      }
+    }
+
+    function renderMyRosterBody(bodyHost) {
+      const days = getDaysInMonth(myState.year, myState.month);
+      let totalScheduledDays = 0;
+      let totalShifts = 0;
+      let totalGrossHours = 0;
+      let totalEffectiveHours = 0;
+
+      const dayRows = days.map((d) => {
+        const docData = myRosterMap[d.iso];
+        const matchedShifts = [];
+
+        // Cek seluruh shift pada tanggal ini; jika ada 2+ shift di hari yang sama, semuanya ditampilkan
+        for (let i = 0; i < myShiftsCfg.length; i += 1) {
+          const sh = myShiftsCfg[i];
+          const slots = normalizeShiftSlots(docData?.shifts?.[sh.code]);
+          if (slots.some((s) => s.uid === currentUser.uid)) {
+            const dur = computeShiftDurations(sh);
+            const confirmation = getUserShiftConfirmation(docData, sh.code, currentUser.uid);
+            matchedShifts.push({ ...sh, idx: i, dur, confirmation });
+          }
+        }
+
+        // Tangkap juga shift kustom jika ada di docData.shifts tapi tidak ada di myShiftsCfg
+        if (docData?.shifts && typeof docData.shifts === 'object') {
+          const knownCodes = new Set(myShiftsCfg.map((s) => s.code));
+          for (const [code, rawSlot] of Object.entries(docData.shifts)) {
+            if (knownCodes.has(code)) continue;
+            const slots = normalizeShiftSlots(rawSlot);
+            if (slots.some((s) => s.uid === currentUser.uid)) {
+              const fallbackShift = { code, label: `Shift ${code}`, start: '-', end: '-', breakMinutes: 0 };
+              const confirmation = getUserShiftConfirmation(docData, code, currentUser.uid);
+              matchedShifts.push({
+                ...fallbackShift,
+                idx: matchedShifts.length,
+                dur: { grossHours: 0, effectiveHours: 0 },
+                confirmation
+              });
+            }
+          }
+        }
+
+        if (matchedShifts.length > 0) {
+          totalScheduledDays += 1;
+          totalShifts += matchedShifts.length;
+          for (const ms of matchedShifts) {
+            totalGrossHours += ms.dur.grossHours || 0;
+            totalEffectiveHours += ms.dur.effectiveHours || 0;
+          }
+        }
+
+        return {
+          ...d,
+          shifts: matchedShifts,
+          note: docData?.note || ''
+        };
+      });
+
+      const todayRow = dayRows.find((r) => r.iso === todayISO);
+      const visibleRows = myState.onlyScheduled
+        ? dayRows.filter((r) => r.shifts.length > 0)
+        : dayRows;
+
+      bodyHost.innerHTML = `
+        <div class="space-y-4">
+          <!-- Info Jam Jaga Role -->
+          <div class="card p-3 bg-slate-50 border-slate-200 text-xs flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-700 no-print">
+            <span class="font-bold text-slate-800">Jam Jaga ${escapeHtml(myRoleMeta.label)}:</span>
+            ${myShiftsCfg
+              .map((s) => {
+                const dur = computeShiftDurations(s);
+                return `<span><strong>${escapeHtml(s.label)}</strong> (${escapeHtml(s.start)}–${escapeHtml(s.end)}, efektif ${formatHoursID(dur.effectiveHours)})</span>`;
+              })
+              .join('')}
+          </div>
+
+          <!-- Ringkasan My Roster -->
+          <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div class="card p-3.5">
+              <div class="text-xs font-semibold uppercase text-slate-500">Hari Jaga</div>
+              <div class="text-2xl font-bold text-teal-700 mt-1">${totalScheduledDays} hari</div>
+            </div>
+            <div class="card p-3.5">
+              <div class="text-xs font-semibold uppercase text-slate-500">Total Shift</div>
+              <div class="text-2xl font-bold text-slate-800 mt-1">${totalShifts} shift</div>
+            </div>
+            <div class="card p-3.5">
+              <div class="text-xs font-semibold uppercase text-slate-500">Total Jam Kerja</div>
+              <div class="text-2xl font-bold text-slate-800 mt-1">${formatHoursID(totalGrossHours)}</div>
+            </div>
+            <div class="card p-3.5">
+              <div class="text-xs font-semibold uppercase text-slate-500">Jam Kerja Efektif</div>
+              <div class="text-2xl font-bold text-emerald-700 mt-1">${formatHoursID(totalEffectiveHours)}</div>
+            </div>
+          </div>
+
+          ${
+            todayRow
+              ? `
+                <div class="card p-3.5 sm:p-4 border-2 ${todayRow.shifts.length > 0 ? 'border-teal-500 bg-teal-50/50' : 'border-slate-200 bg-slate-50/70'}">
+                  <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div class="w-full">
+                      <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div class="text-xs font-bold uppercase tracking-wide ${todayRow.shifts.length > 0 ? 'text-teal-800' : 'text-slate-500'}">
+                          Jadwal Hari Ini — ${formatDateID(todayISO)} (${todayRow.dayName})
+                        </div>
+                        ${
+                          todayRow.shifts.length >= 2
+                            ? `<span class="badge-yellow font-bold">${todayRow.shifts.length} Shift Hari Ini</span>`
+                            : ''
+                        }
+                      </div>
+                      <div class="mt-2 flex flex-col sm:flex-row sm:flex-wrap gap-2">
+                        ${
+                          todayRow.shifts.length > 0
+                            ? todayRow.shifts
+                                .map(
+                                  (sh) => `
+                                    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-xl bg-white/95 border border-teal-200 p-3 sm:px-3 sm:py-2 w-full sm:w-auto">
+                                      <div class="flex flex-wrap items-center gap-2">
+                                        <span class="${getShiftBadgeClass(sh.code, sh.idx)} text-xs px-2.5 py-0.5">
+                                          ${escapeHtml(sh.label)} (${escapeHtml(sh.start)}–${escapeHtml(sh.end)})
+                                        </span>
+                                        ${renderConfirmationBadge(sh.confirmation, { showPending: true })}
+                                        ${
+                                          sh.confirmation?.status === 'declined' && sh.confirmation?.reason
+                                            ? `<span class="text-xs text-rose-700 italic">"${escapeHtml(sh.confirmation.reason)}"</span>`
+                                            : ''
+                                        }
+                                      </div>
+                                      <button
+                                        type="button"
+                                        class="btn-my-confirm-shift w-full sm:w-auto text-xs font-semibold px-3 py-2.5 sm:py-1.5 rounded-lg transition-colors touch-manipulation no-print ${
+                                          sh.confirmation?.status === 'confirmed'
+                                            ? 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                                            : 'bg-teal-600 hover:bg-teal-700 text-white'
+                                        }"
+                                        data-shift-code="${escapeHtml(sh.code)}"
+                                        data-shift-label="${escapeHtml(sh.label)}"
+                                        data-shift-start="${escapeHtml(sh.start)}"
+                                        data-shift-end="${escapeHtml(sh.end)}"
+                                      >
+                                        ${sh.confirmation?.status ? 'Ubah Konfirmasi' : 'Konfirmasi Kehadiran'}
+                                      </button>
+                                    </div>
+                                  `
+                                )
+                                .join('')
+                            : `<span class="text-sm font-medium text-slate-500">Tidak ada jadwal jaga hari ini (Libur).</span>`
+                        }
+                      </div>
+                    </div>
+                  </div>
+                  ${
+                    todayRow.shifts.length > 0 &&
+                    !todayRow.shifts.some((s) => s.confirmation?.status === 'confirmed')
+                      ? `<div class="mt-2.5 text-xs text-slate-600 bg-white/80 border border-slate-200 rounded-lg px-3 py-2">
+                          Konfirmasi <strong>Hadir</strong> terlebih dahulu untuk membuka form <strong>Perencanaan Kegiatan Hari Ini</strong>.
+                        </div>`
+                      : ''
+                  }
+                </div>
+                <div id="my-daily-plan-host"></div>
+              `
+              : ''
+          }
+
+          <!-- Tabel My Roster: Tanggal -> Shift -->
+          <div class="card p-4 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+              <div>
+                <h2 class="text-base font-bold text-slate-800">
+                  My Roster — ${getMonthNameID(myState.month)} ${myState.year}
+                </h2>
+                <p class="text-xs text-slate-500">
+                  ${escapeHtml(currentUser.displayName || currentUser.username)} • Role: <span class="uppercase font-semibold">${escapeHtml(myRoleMeta.label)}</span>
+                </p>
+              </div>
+              <div class="flex flex-wrap items-center gap-2 no-print">
+                <label class="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 cursor-pointer">
+                  <input id="my-roster-only-scheduled" type="checkbox" class="rounded text-teal-600" ${myState.onlyScheduled ? 'checked' : ''} />
+                  <span>Tampilkan hanya hari jaga</span>
+                </label>
+                <button type="button" id="btn-print-my-roster" class="btn-secondary text-xs px-3 py-1.5">
+                  Cetak
+                </button>
+              </div>
+            </div>
+
+            ${
+              visibleRows.length === 0
+                ? `<div class="py-10 text-center text-sm text-slate-500">
+                    Belum ada jadwal jaga untuk Anda pada ${getMonthNameID(myState.month)} ${myState.year}.
+                  </div>`
+                : `
+                  <!-- Tampilan Card Mobile (tanpa horizontal scroll) -->
+                  <div class="sm:hidden divide-y divide-slate-100 -mx-1">
+                    ${visibleRows
+                      .map((row) => {
+                        const isToday = row.iso === todayISO;
+                        const cardBg = isToday
+                          ? 'bg-teal-50/80 border-l-4 border-teal-500'
+                          : row.isWeekend
+                            ? 'bg-slate-50/70'
+                            : 'bg-white';
+                        return `
+                          <div class="px-2.5 py-3 ${cardBg} space-y-1.5">
+                            <div class="flex items-center justify-between gap-2">
+                              <div class="font-semibold text-sm text-slate-800 flex items-center gap-1.5">
+                                <span>${formatDateID(row.iso)}</span>
+                                ${isToday ? `<span class="badge-green text-[10px]">Hari Ini</span>` : ''}
+                              </div>
+                              <span class="text-xs ${row.isWeekend ? 'text-rose-600 font-semibold' : 'text-slate-400'}">${row.dayName}</span>
+                            </div>
+                            <div>
+                              ${
+                                row.shifts.length === 0
+                                  ? `<span class="text-xs text-slate-400 italic">Libur / Tidak Terjadwal</span>`
+                                  : `<div class="flex flex-col gap-1.5">
+                                      ${row.shifts
+                                        .map(
+                                          (sh) => `
+                                            <div class="flex flex-wrap items-center gap-1.5">
+                                              <span class="${getShiftBadgeClass(sh.code, sh.idx)} font-semibold text-xs">
+                                                ${escapeHtml(sh.label)}
+                                              </span>
+                                              <span class="text-xs text-slate-600 font-mono">
+                                                ${escapeHtml(sh.start)}–${escapeHtml(sh.end)}
+                                              </span>
+                                              ${renderConfirmationBadge(sh.confirmation, { showPending: isToday })}
+                                              ${
+                                                sh.confirmation?.status === 'declined' && sh.confirmation?.reason
+                                                  ? `<span class="text-[11px] text-rose-700 italic w-full">Alasan: ${escapeHtml(sh.confirmation.reason)}</span>`
+                                                  : ''
+                                              }
+                                            </div>
+                                          `
+                                        )
+                                        .join('')}
+                                    </div>`
+                              }
+                            </div>
+                            ${row.note ? `<div class="text-xs text-slate-500">Catatan: ${escapeHtml(row.note)}</div>` : ''}
+                          </div>
+                        `;
+                      })
+                      .join('')}
+                  </div>
+
+                  <!-- Tampilan Tabel Desktop -->
+                  <div class="hidden sm:block overflow-x-auto">
+                    <table class="w-full text-xs sm:text-sm">
+                      <thead>
+                        <tr class="border-b border-slate-200 text-xs uppercase text-slate-500">
+                          <th class="py-2.5 px-3 text-left w-48">Tanggal</th>
+                          <th class="py-2.5 px-3 text-left">Shift Jaga</th>
+                          <th class="py-2.5 px-3 text-left">Catatan</th>
+                        </tr>
+                      </thead>
+                      <tbody class="divide-y divide-slate-100">
+                        ${visibleRows
+                          .map((row) => {
+                            const isToday = row.iso === todayISO;
+                            const rowBg = isToday
+                              ? 'bg-teal-50/80'
+                              : row.isWeekend
+                                ? 'bg-slate-50/70'
+                                : 'bg-white';
+                            return `
+                              <tr class="${rowBg} hover:bg-slate-50">
+                                <td class="py-2.5 px-3 align-top whitespace-nowrap">
+                                  <div class="font-semibold text-slate-800 flex items-center gap-1.5">
+                                    <span>${formatDateID(row.iso)}</span>
+                                    ${isToday ? `<span class="badge-green text-[10px]">Hari Ini</span>` : ''}
+                                  </div>
+                                  <div class="text-[11px] ${row.isWeekend ? 'text-rose-600 font-medium' : 'text-slate-400'}">
+                                    ${row.dayName}
+                                  </div>
+                                </td>
+                                <td class="py-2.5 px-3 align-top">
+                                  ${
+                                    row.shifts.length === 0
+                                      ? `<span class="text-xs text-slate-400 italic">Libur / Tidak Terjadwal</span>`
+                                      : `<div class="flex flex-col gap-1.5">
+                                          ${row.shifts
+                                            .map(
+                                              (sh) => `
+                                                <div class="inline-flex flex-wrap items-center gap-2">
+                                                  <span class="${getShiftBadgeClass(sh.code, sh.idx)} font-semibold">
+                                                    ${escapeHtml(sh.label)}
+                                                  </span>
+                                                  <span class="text-xs text-slate-600 font-mono">
+                                                    ${escapeHtml(sh.start)} – ${escapeHtml(sh.end)}
+                                                  </span>
+                                                  ${renderConfirmationBadge(sh.confirmation, { showPending: isToday })}
+                                                  ${
+                                                    sh.confirmation?.status === 'declined' && sh.confirmation?.reason
+                                                      ? `<span class="text-[11px] text-rose-700 italic">Alasan: ${escapeHtml(sh.confirmation.reason)}</span>`
+                                                      : ''
+                                                  }
+                                                </div>
+                                              `
+                                            )
+                                            .join('')}
+                                          ${
+                                            row.shifts.length >= 2
+                                              ? `<span class="text-[10px] font-bold text-amber-700 uppercase tracking-wide">${row.shifts.length} Shift pada hari ini</span>`
+                                              : ''
+                                          }
+                                        </div>`
+                                  }
+                                </td>
+                                <td class="py-2.5 px-3 align-top text-xs text-slate-600">
+                                  ${row.note ? escapeHtml(row.note) : '<span class="text-slate-300">-</span>'}
+                                </td>
+                              </tr>
+                            `;
+                          })
+                          .join('')}
+                      </tbody>
+                    </table>
+                  </div>`
+            }
+          </div>
+        </div>
+      `;
+
+      const planHost = bodyHost.querySelector('#my-daily-plan-host');
+      if (planHost && todayRow) {
+        const confirmedTodayShifts = todayRow.shifts.filter(
+          (s) => s.confirmation?.status === 'confirmed'
+        );
+        renderDailyActivityPlanCard({
+          host: planHost,
+          currentUser,
+          roleId: currentUser.role,
+          roleLabel: myRoleMeta.label,
+          dateISO: todayISO,
+          confirmedShifts: confirmedTodayShifts,
+          roleTasks: myRoleTasks,
+          existingPlansByShift: myTodayPlansByShift,
+          onPlanSaved: (shiftCode, savedPlan) => {
+            myTodayPlansByShift[shiftCode] = savedPlan;
+          },
+          onToast: callbacks.onToast
+        });
+      }
+
+      bodyHost.querySelector('#my-roster-only-scheduled')?.addEventListener('change', (e) => {
+        myState.onlyScheduled = e.target.checked;
+        renderMyRosterBody(bodyHost);
+      });
+      bodyHost.querySelector('#btn-print-my-roster')?.addEventListener('click', () => window.print());
+      bodyHost.querySelectorAll('.btn-my-confirm-shift').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const shiftCode = btn.dataset.shiftCode;
+          const shiftLabel = btn.dataset.shiftLabel || shiftCode;
+          const startTime = btn.dataset.shiftStart || '-';
+          const endTime = btn.dataset.shiftEnd || '-';
+          const result = await attendanceConfirmationDialog({
+            dateLabel: formatDateID(todayISO),
+            roleLabel: myRoleMeta.label,
+            shiftLabel,
+            startTime,
+            endTime
+          });
+          if (result.action !== 'confirmed' && result.action !== 'declined') return;
+          try {
+            const updated = await saveRosterAttendanceConfirmation(
+              {
+                date: todayISO,
+                roleId: currentUser.role,
+                shiftCode,
+                status: result.action,
+                reason: result.reason || ''
+              },
+              currentUser
+            );
+            myRosterMap[todayISO] = updated;
+            await recordAuditLog(
+              {
+                action: result.action === 'confirmed' ? 'roster_confirm_attend' : 'roster_confirm_decline',
+                targetType: 'shift_roster',
+                targetId: `${currentUser.role}__${todayISO}__${shiftCode}`,
+                detail:
+                  result.action === 'confirmed'
+                    ? `Konfirmasi hadir ${myRoleMeta.label} shift ${shiftLabel} (${startTime}–${endTime})`
+                    : `Konfirmasi tidak hadir ${myRoleMeta.label} shift ${shiftLabel}${result.reason ? ` — Alasan: ${result.reason}` : ''}`
+              },
+              currentUser
+            );
+            callbacks.onToast(
+              result.action === 'confirmed'
+                ? `Kehadiran shift ${shiftLabel} berhasil dikonfirmasi.`
+                : `Status tidak hadir shift ${shiftLabel} telah dicatat.`,
+              result.action === 'confirmed' ? 'success' : 'warning'
+            );
+            renderMyRosterBody(bodyHost);
+          } catch (err) {
+            callbacks.onToast(err?.message || 'Gagal menyimpan konfirmasi kehadiran.', 'error');
+          }
+        });
+      });
+    }
+
+    container.innerHTML = `
+      <div class="space-y-4">
+        <div class="card p-4 flex flex-wrap items-end justify-between gap-3 no-print">
+          <div>
+            <h1 class="text-base sm:text-lg font-bold text-slate-800">My Roster (${escapeHtml(myRoleMeta.label)})</h1>
+            <p class="text-xs text-slate-500">Jadwal jaga pribadi Anda berdasarkan tanggal dan shift.</p>
+          </div>
+          <div class="flex flex-wrap items-end gap-2">
+            <div>
+              <label class="label-field">Bulan</label>
+              <select id="my-roster-month" class="input-field w-36">
+                ${MONTH_NAMES_ID.map((name, idx) => `<option value="${idx + 1}" ${idx + 1 === myState.month ? 'selected' : ''}>${name}</option>`).join('')}
+              </select>
+            </div>
+            <div>
+              <label class="label-field">Tahun</label>
+              <select id="my-roster-year" class="input-field w-28">
+                ${years.map((y) => `<option value="${y}" ${y === myState.year ? 'selected' : ''}>${y}</option>`).join('')}
+              </select>
+            </div>
+          </div>
+        </div>
+        <div id="my-roster-body"></div>
+      </div>
+    `;
+
+    container.querySelector('#my-roster-month')?.addEventListener('change', (e) => {
+      myState.month = Number(e.target.value);
+      loadMyRoster();
+    });
+    container.querySelector('#my-roster-year')?.addEventListener('change', (e) => {
+      myState.year = Number(e.target.value);
+      loadMyRoster();
+    });
+
+    loadMyRoster();
+    return;
+  }
 
   const initialRoleUsers = getUsersForRole(defaultRoleId);
   const viewState = {
@@ -236,7 +745,7 @@ export function renderRosterView(container, state, callbacks) {
       </div>
     `;
     strip.querySelector('#btn-edit-shift-hours')?.addEventListener('click', () => {
-      callbacks.onNavigate('admin', { subTab: 'system', roleId: viewState.rosterRole });
+      callbacks.onNavigate('admin_data', { subTab: 'shifts', roleId: viewState.rosterRole });
     });
   }
 
@@ -284,6 +793,14 @@ export function renderRosterView(container, state, callbacks) {
     }
 
     const shiftLabelMap = Object.fromEntries(activeShifts.map((s) => [s.code, s.label]));
+    const shiftDefMap = Object.fromEntries(activeShifts.map((s) => [s.code, s]));
+    const activeShiftDef = shiftDefMap[viewState.dutyShift] || {
+      code: viewState.dutyShift,
+      label: shiftLabelMap[viewState.dutyShift] || viewState.dutyShift,
+      start: '-',
+      end: '-'
+    };
+    const myConfirmation = getUserShiftConfirmation(dutyRosterDoc, viewState.dutyShift, currentUser.uid);
     const shiftAssignments = dutyRosterDoc?.assignments?.[viewState.dutyShift] || {};
     const myClaimedCount = Object.values(shiftAssignments).filter(
       (o) => o?.uid === currentUser.uid
@@ -294,8 +811,9 @@ export function renderRosterView(container, state, callbacks) {
       <div class="card p-4 border-2 border-teal-500 bg-teal-50/40 space-y-3">
         <div class="flex flex-wrap items-center justify-between gap-2 border-b border-teal-200 pb-2.5">
           <div>
-            <div class="flex items-center gap-2">
+            <div class="flex flex-wrap items-center gap-2">
               <span class="badge-green">Anda Terjadwal Jaga</span>
+              ${renderConfirmationBadge(myConfirmation, { showPending: viewState.dutyDate === todayISO })}
               <h3 class="text-sm font-bold text-teal-900">Checklist Penugasan Ruangan Supervisi</h3>
             </div>
             <p class="text-xs text-slate-600 mt-1">
@@ -361,11 +879,40 @@ export function renderRosterView(container, state, callbacks) {
         </div>
 
         <div class="flex flex-wrap items-center justify-end gap-2 pt-1">
+          <button type="button" id="btn-duty-confirm-attendance" class="btn-secondary text-xs">
+            ${myConfirmation?.status ? 'Ubah Konfirmasi Kehadiran' : 'Konfirmasi Kehadiran'}
+          </button>
           <button type="button" id="btn-refresh-duty" class="btn-secondary text-xs">Muat Ulang Status</button>
           <button type="button" id="btn-save-duty" class="btn-primary text-xs sm:text-sm px-5">Simpan Penugasan Ruangan</button>
         </div>
       </div>
+      <div id="sup-daily-plan-host" class="mt-3"></div>
     `;
+
+    if (myConfirmation?.status === 'confirmed') {
+      const supPlanHost = dutyHost.querySelector('#sup-daily-plan-host');
+      Promise.all([
+        getRoleTasks('supervisor').catch(() => []),
+        getDailyActivityPlansForUserDate({
+          date: viewState.dutyDate,
+          roleId: 'supervisor',
+          uid: currentUser.uid
+        }).catch(() => ({}))
+      ]).then(([supTasks, supPlans]) => {
+        if (!supPlanHost) return;
+        renderDailyActivityPlanCard({
+          host: supPlanHost,
+          currentUser,
+          roleId: 'supervisor',
+          roleLabel: 'Supervisor',
+          dateISO: viewState.dutyDate,
+          confirmedShifts: [activeShiftDef],
+          roleTasks: supTasks,
+          existingPlansByShift: supPlans,
+          onToast: callbacks.onToast
+        });
+      });
+    }
 
     dutyHost.querySelector('#duty-date-picker')?.addEventListener('change', (e) => {
       if (!e.target.value) return;
@@ -385,6 +932,52 @@ export function renderRosterView(container, state, callbacks) {
         const cntEl = dutyHost.querySelector('#my-claim-count');
         if (cntEl) cntEl.textContent = String(cnt);
       });
+    });
+
+    dutyHost.querySelector('#btn-duty-confirm-attendance')?.addEventListener('click', async () => {
+      const result = await attendanceConfirmationDialog({
+        dateLabel: formatDateID(viewState.dutyDate),
+        roleLabel: 'Supervisor',
+        shiftLabel: activeShiftDef.label,
+        startTime: activeShiftDef.start,
+        endTime: activeShiftDef.end
+      });
+      if (result.action !== 'confirmed' && result.action !== 'declined') return;
+      try {
+        const updated = await saveRosterAttendanceConfirmation(
+          {
+            date: viewState.dutyDate,
+            roleId: 'supervisor',
+            shiftCode: viewState.dutyShift,
+            status: result.action,
+            reason: result.reason || ''
+          },
+          currentUser
+        );
+        rosterMap[viewState.dutyDate] = updated;
+        await recordAuditLog(
+          {
+            action: result.action === 'confirmed' ? 'roster_confirm_attend' : 'roster_confirm_decline',
+            targetType: 'shift_roster',
+            targetId: `supervisor__${viewState.dutyDate}__${viewState.dutyShift}`,
+            detail:
+              result.action === 'confirmed'
+                ? `Konfirmasi hadir Supervisor shift ${activeShiftDef.label} (${activeShiftDef.start}–${activeShiftDef.end})`
+                : `Konfirmasi tidak hadir Supervisor shift ${activeShiftDef.label}${result.reason ? ` — Alasan: ${result.reason}` : ''}`
+          },
+          currentUser
+        );
+        callbacks.onToast(
+          result.action === 'confirmed'
+            ? `Kehadiran shift ${activeShiftDef.label} berhasil dikonfirmasi.`
+            : `Status tidak hadir shift ${activeShiftDef.label} telah dicatat.`,
+          result.action === 'confirmed' ? 'success' : 'warning'
+        );
+        renderMyDutyCard();
+        renderActiveMode();
+      } catch (err) {
+        callbacks.onToast(err?.message || 'Gagal menyimpan konfirmasi kehadiran.', 'error');
+      }
     });
 
     dutyHost.querySelector('#btn-refresh-duty')?.addEventListener('click', async () => {
@@ -506,27 +1099,40 @@ export function renderRosterView(container, state, callbacks) {
     `;
   }
 
-  function renderNamesBadges(names, shiftAssignments = null) {
-    if (!names || names.length === 0) {
+  function renderNamesBadges(rawSlot, shiftAssignments = null, shiftConfirmations = null, isToday = false) {
+    const slots = normalizeShiftSlots(rawSlot);
+    if (slots.length === 0) {
       return `<span class="text-slate-300">-</span>`;
     }
-    const roomsByOwnerName = {};
+    const roomsByOwnerKey = {};
     if (shiftAssignments) {
       for (const [unitId, owner] of Object.entries(shiftAssignments)) {
-        const key = owner?.name || owner?.uid || '';
-        if (!key) continue;
-        if (!roomsByOwnerName[key]) roomsByOwnerName[key] = [];
-        roomsByOwnerName[key].push(unitNamesMap[unitId] || unitId);
+        const keys = [owner?.uid, owner?.name].filter(Boolean);
+        for (const k of keys) {
+          if (!roomsByOwnerKey[k]) roomsByOwnerKey[k] = [];
+          roomsByOwnerKey[k].push(unitNamesMap[unitId] || unitId);
+        }
       }
     }
     return `
-      <div class="flex flex-col gap-1">
-        ${names
-          .map((n) => {
-            const rooms = roomsByOwnerName[n] || [];
+      <div class="flex flex-col gap-1.5">
+        ${slots
+          .map((slot) => {
+            const displayName = userNameByUid[slot.uid] || slot.name || slot.uid;
+            const rooms = roomsByOwnerKey[slot.uid] || roomsByOwnerKey[displayName] || [];
+            const conf = shiftConfirmations?.[slot.uid] || null;
+            const confBadge = renderConfirmationBadge(conf, { showPending: isToday });
             return `
               <div>
-                <span class="inline-flex items-center rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-800">${escapeHtml(n)}</span>
+                <div class="flex flex-wrap items-center gap-1">
+                  <span class="inline-flex items-center rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-800">${escapeHtml(displayName)}</span>
+                  ${confBadge}
+                </div>
+                ${
+                  conf?.status === 'declined' && conf?.reason
+                    ? `<div class="text-[10px] text-rose-700 italic mt-0.5 pl-0.5">Alasan: ${escapeHtml(conf.reason)}</div>`
+                    : ''
+                }
                 ${
                   rooms.length > 0
                     ? `<div class="text-[10px] text-teal-700 mt-0.5 pl-0.5">${escapeHtml(rooms.join(', '))}</div>`
@@ -654,9 +1260,9 @@ export function renderRosterView(container, state, callbacks) {
                         </td>
                         ${activeShifts
                           .map((sh) => {
-                            const names = resolveSlotNames(r?.shifts?.[sh.code]);
                             const assignments = isSupervisorRole ? r?.assignments?.[sh.code] : null;
-                            return `<td class="py-2 px-2">${renderNamesBadges(names, assignments)}</td>`;
+                            const confirmations = r?.confirmations?.[sh.code] || null;
+                            return `<td class="py-2 px-2">${renderNamesBadges(r?.shifts?.[sh.code], assignments, confirmations, isToday)}</td>`;
                           })
                           .join('')}
                         <td class="py-2 px-2 text-xs text-slate-500 hidden md:table-cell">${escapeHtml(r?.note || '')}</td>

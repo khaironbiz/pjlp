@@ -1,4 +1,4 @@
-import { confirmDialog } from '../utils/dialog.js';
+import { confirmDialog, successAlert } from '../utils/dialog.js';
 import {
   DEFAULT_SHIFT_SCHEDULES,
   SHIFT_INPUT_GRACE_HOURS,
@@ -663,6 +663,14 @@ export function renderFormView(container, state, callbacks) {
 
   container.innerHTML = `
     <div class="space-y-4 pb-24 sm:pb-6">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <button type="button" id="btn-back-to-laporan" class="btn-secondary text-xs sm:text-sm py-2.5 touch-manipulation">
+          &larr; Kembali ke Laporan
+        </button>
+        <h2 class="text-sm sm:text-base font-bold text-slate-800">
+          ${readOnly ? 'Detail Laporan Shift' : report.id ? 'Edit Laporan Shift' : 'Input Laporan Shift'}
+        </h2>
+      </div>
       ${
         readOnly
           ? `<div class="rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 text-sm text-amber-800">
@@ -1629,6 +1637,11 @@ export function renderFormView(container, state, callbacks) {
   });
 
   // Wire Actions
+  container.querySelector('#btn-back-to-laporan')?.addEventListener('click', () => {
+    syncDraft();
+    callbacks.onNavigate('history', { subTab: 'reports' });
+  });
+
   container.querySelector('#btn-reset-form')?.addEventListener('click', async () => {
     const okReset = await confirmDialog({
       title: 'Reset Form?',
@@ -1681,8 +1694,17 @@ export function renderFormView(container, state, callbacks) {
       const saved = await saveShiftReport(report, currentUser);
       clearLocalDraft(currentUser?.uid);
       callbacks.onDraftChange(saved);
-      callbacks.onToast('Laporan shift berhasil disimpan!', 'success');
       callbacks.onReportSaved(saved);
+      await successAlert({
+        title: 'Laporan Berhasil Disimpan!',
+        html: `
+          <div class="text-sm text-slate-700 space-y-1">
+            <p>Laporan shift untuk <strong>${escapeHtml(saved.unit || saved.unitId)}</strong> telah tersimpan.</p>
+            <p class="text-xs text-slate-500">${escapeHtml(formatDateID(saved.date))} • Shift ${escapeHtml(saved.shift || saved.shiftCode)}</p>
+          </div>
+        `,
+        confirmText: 'OK'
+      });
     } catch (err) {
       callbacks.onToast(err?.message || 'Gagal menyimpan laporan.', 'error');
     } finally {

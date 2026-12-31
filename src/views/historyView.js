@@ -1,5 +1,6 @@
 import { recordAuditLog } from '../services/adminService.js';
 import {
+  canAccessSupervisorReport,
   canBulkLockReports,
   canDeleteReport,
   canEditReport,
@@ -27,6 +28,7 @@ import {
 } from '../utils/format.js';
 import { computeReportMetrics } from '../utils/kpi.js';
 import { createEmptyReport } from './formView.js';
+import { renderReportView } from './reportView.js';
 
 export function renderHistoryView(container, state, callbacks) {
   const { currentUser, units, users = [] } = state;
@@ -37,7 +39,9 @@ export function renderHistoryView(container, state, callbacks) {
     : units.filter((u) => (currentUser.units || []).includes(u.unitId));
   const unitsById = Object.fromEntries(units.map((u) => [u.unitId, u]));
 
-  let activeSubTab = 'reports'; // 'reports' | 'assignments'
+  let activeSubTab = ['reports', 'assignments', 'annual'].includes(state.historySubTab)
+    ? state.historySubTab
+    : 'reports'; // 'reports' | 'assignments' | 'annual'
   let allLoadedReports = [];
   let filteredReports = [];
 
@@ -82,7 +86,7 @@ export function renderHistoryView(container, state, callbacks) {
       tbody.innerHTML = `
         <tr>
           <td colspan="8" class="py-8 text-center text-sm text-slate-500">
-            Tidak ada data riwayat yang sesuai filter.
+            Tidak ada data laporan yang sesuai filter.
           </td>
         </tr>
       `;
@@ -118,12 +122,16 @@ export function renderHistoryView(container, state, callbacks) {
               </span>
             </td>
             <td class="py-2.5 px-2 text-right whitespace-nowrap space-x-1">
-              <button type="button" class="btn-secondary text-xs px-2.5 py-1 act-load" data-id="${escapeHtml(r.id)}">
-                ${editable ? 'Muat / Edit' : 'Lihat'}
-              </button>
-              <button type="button" class="btn-secondary text-xs px-2.5 py-1 act-preview" data-id="${escapeHtml(r.id)}">
-                Cetak
-              </button>
+              ${
+                canAccessSupervisorReport(currentUser)
+                  ? `<button type="button" class="btn-secondary text-xs px-2.5 py-1 act-load" data-id="${escapeHtml(r.id)}">
+                      ${editable ? 'Muat / Edit' : 'Lihat'}
+                    </button>
+                    <button type="button" class="btn-secondary text-xs px-2.5 py-1 act-preview" data-id="${escapeHtml(r.id)}">
+                      Cetak
+                    </button>`
+                  : ''
+              }
               ${
                 lockable
                   ? `<button type="button" class="btn-secondary text-xs px-2.5 py-1 act-lock" data-id="${escapeHtml(r.id)}" data-locked="${locked}">
@@ -211,14 +219,14 @@ export function renderHistoryView(container, state, callbacks) {
   async function reloadReports(host) {
     const tbody = host.querySelector('#history-tbody');
     if (tbody) {
-      tbody.innerHTML = `<tr><td colspan="8" class="py-6 text-center text-sm text-slate-500">Memuat riwayat...</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="8" class="py-6 text-center text-sm text-slate-500">Memuat laporan...</td></tr>`;
     }
     try {
       allLoadedReports = await queryShiftReports({ unitId: 'ALL' }, currentUser);
       applyClientFilters(host);
     } catch (err) {
       if (tbody) {
-        tbody.innerHTML = `<tr><td colspan="8" class="py-6 text-center text-sm text-rose-600">${escapeHtml(err?.message || 'Gagal memuat riwayat.')}</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="8" class="py-6 text-center text-sm text-rose-600">${escapeHtml(err?.message || 'Gagal memuat laporan.')}</td></tr>`;
       }
     }
   }
@@ -262,7 +270,7 @@ export function renderHistoryView(container, state, callbacks) {
         <div class="card p-4 space-y-3">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex items-center gap-2">
-              <h2 class="text-base font-bold text-slate-800">Daftar Riwayat Laporan</h2>
+              <h2 class="text-base font-bold text-slate-800">Daftar Laporan</h2>
               <span id="history-count" class="badge-slate">0 laporan</span>
             </div>
             <div class="flex flex-wrap gap-2">
@@ -636,16 +644,33 @@ export function renderHistoryView(container, state, callbacks) {
     if (!host) return;
     if (activeSubTab === 'reports') {
       renderReportsTab(host);
-    } else {
+    } else if (activeSubTab === 'assignments') {
       renderAssignmentsTab(host);
+    } else {
+      renderReportView(host, state, callbacks);
     }
+  }
+
+  function getSubBtnClass(subId) {
+    const base = 'hist-sub-btn whitespace-nowrap shrink-0 py-2.5 touch-manipulation text-xs';
+    return subId === activeSubTab ? `${base} btn-primary` : `${base} btn-secondary`;
   }
 
   container.innerHTML = `
     <div class="space-y-4">
-      <div class="card p-2 flex flex-wrap gap-1.5 w-full sm:w-fit">
-        <button type="button" data-sub="reports" class="hist-sub-btn btn-primary text-xs">Riwayat Laporan Shift</button>
-        <button type="button" data-sub="assignments" class="hist-sub-btn btn-secondary text-xs">Riwayat Penugasan Supervisi</button>
+      <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 no-print">
+        <div class="card p-1.5 flex items-center gap-1.5 overflow-x-auto flex-nowrap sm:flex-wrap w-full sm:w-fit">
+          <button type="button" data-sub="reports" class="${getSubBtnClass('reports')}">Daftar Laporan</button>
+          <button type="button" data-sub="assignments" class="${getSubBtnClass('assignments')}">Penugasan Supervisi</button>
+          <button type="button" data-sub="annual" class="${getSubBtnClass('annual')}">Laporan Tahunan</button>
+        </div>
+        ${
+          canAccessSupervisorReport(currentUser)
+            ? `<button type="button" id="btn-open-input-laporan" class="btn-primary w-full sm:w-auto py-2.5 touch-manipulation text-xs sm:text-sm shrink-0">
+                + Input Laporan
+              </button>`
+            : ''
+        }
       </div>
       <div id="history-subcontent"></div>
     </div>
@@ -654,11 +679,20 @@ export function renderHistoryView(container, state, callbacks) {
   container.querySelectorAll('.hist-sub-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       activeSubTab = btn.dataset.sub;
+      state.historySubTab = activeSubTab;
       container.querySelectorAll('.hist-sub-btn').forEach((b) => {
-        b.className = b.dataset.sub === activeSubTab ? 'hist-sub-btn btn-primary text-xs' : 'hist-sub-btn btn-secondary text-xs';
+        b.className = getSubBtnClass(b.dataset.sub);
       });
       renderActiveSub();
     });
+  });
+
+  container.querySelector('#btn-open-input-laporan')?.addEventListener('click', () => {
+    const activeAllowed = allowedUnits.filter((u) => u.active !== false);
+    const activeAll = units.filter((u) => u.active !== false);
+    const defaultUnit = activeAllowed[0] || allowedUnits[0] || activeAll[0] || units[0];
+    const fresh = createEmptyReport(defaultUnit, currentUser, state.shiftSchedules);
+    callbacks.onLoadReport(fresh, 'form');
   });
 
   renderActiveSub();

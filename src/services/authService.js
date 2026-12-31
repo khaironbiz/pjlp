@@ -188,6 +188,20 @@ export function canCreateReport(user) {
   return Boolean(user && user.active && roleHasPermission(user.role, 'createReport'));
 }
 
+export function canAccessSupervisorReport(user) {
+  return Boolean(user && user.active && ['supervisor', 'admin'].includes(user.role));
+}
+
+export function canViewReportRecap(user) {
+  if (!user || !user.active) return false;
+  return (
+    canAccessSupervisorReport(user) ||
+    isFullAccessRole(user.role) ||
+    roleHasPermission(user.role, 'lockReport') ||
+    roleHasPermission(user.role, 'viewAllSupervisors')
+  );
+}
+
 export function canEditReport(user, report) {
   if (!user || !user.active || !report) return false;
   if (user.role === 'admin') return true;

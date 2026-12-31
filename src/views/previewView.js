@@ -1,9 +1,22 @@
+import { canAccessSupervisorReport } from '../services/authService.js';
 import { getCachedFileUrl, resolveFileUrls } from '../services/fileService.js';
 import { buildWhatsAppText, copyToClipboard, downloadReportCsv } from '../utils/exporters.js';
 import { escapeHtml, formatDateID, formatPct, getStatusBadgeClass } from '../utils/format.js';
 import { computeReportMetrics } from '../utils/kpi.js';
 
 export function renderPreviewView(container, state, callbacks) {
+  if (!canAccessSupervisorReport(state.currentUser)) {
+    container.innerHTML = `
+      <div class="card p-8 text-center space-y-2">
+        <h2 class="text-base font-bold text-rose-700">Akses Dibatasi</h2>
+        <p class="text-slate-600 text-sm">
+          Halaman <strong>Laporan Supervisor Shift</strong> hanya dapat diakses oleh role <strong>Supervisor</strong> dan <strong>Admin</strong>.
+        </p>
+      </div>
+    `;
+    return;
+  }
+
   const report = state.draftReport;
   if (!report) {
     container.innerHTML = `
@@ -20,14 +33,18 @@ export function renderPreviewView(container, state, callbacks) {
 
   container.innerHTML = `
     <div class="space-y-4">
-      <div class="card p-3.5 flex flex-wrap items-center justify-between gap-2 no-print">
-        <div class="text-sm font-semibold text-slate-700">
-          Pratinjau Cetak Resmi (A4 Landscape — 1 Halaman)
+      <div class="card p-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 no-print">
+        <div class="flex flex-wrap items-center gap-2">
+          <button type="button" id="prev-back-laporan" class="btn-secondary text-xs py-2.5 touch-manipulation">&larr; Kembali ke Laporan</button>
+          <button type="button" id="prev-back-form" class="btn-secondary text-xs py-2.5 touch-manipulation">Kembali ke Form</button>
+          <div class="text-sm font-semibold text-slate-700">
+            Pratinjau Cetak Resmi (A4 Landscape — 1 Halaman)
+          </div>
         </div>
         <div class="flex flex-wrap gap-2">
-          <button type="button" id="prev-copy-wa" class="btn-secondary">Salin Format WA</button>
-          <button type="button" id="prev-csv" class="btn-secondary">Unduh CSV</button>
-          <button type="button" id="prev-print" class="btn-primary">Cetak / Simpan PDF</button>
+          <button type="button" id="prev-copy-wa" class="btn-secondary w-full sm:w-auto py-2.5 touch-manipulation">Salin Format WA</button>
+          <button type="button" id="prev-csv" class="btn-secondary w-full sm:w-auto py-2.5 touch-manipulation">Unduh CSV</button>
+          <button type="button" id="prev-print" class="btn-primary w-full sm:w-auto py-2.5 touch-manipulation">Cetak / Simpan PDF</button>
         </div>
       </div>
 
@@ -220,6 +237,14 @@ export function renderPreviewView(container, state, callbacks) {
       </article>
     </div>
   `;
+
+  container.querySelector('#prev-back-laporan')?.addEventListener('click', () => {
+    callbacks.onNavigate('history', { subTab: 'reports' });
+  });
+
+  container.querySelector('#prev-back-form')?.addEventListener('click', () => {
+    callbacks.onNavigate('form');
+  });
 
   container.querySelector('#prev-copy-wa')?.addEventListener('click', async () => {
     const ok = await copyToClipboard(buildWhatsAppText(report));

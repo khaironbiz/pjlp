@@ -151,7 +151,24 @@ service cloud.firestore {
       allow update: if hasRole(['admin', 'karu'])
         || (hasRole(['supervisor'])
             && (!('roleId' in resource.data) || resource.data.roleId == 'supervisor')
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['assignments', 'updatedAt', 'serverUpdatedAt']));
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['assignments', 'updatedAt', 'serverUpdatedAt']))
+        || (((!('roleId' in resource.data) && hasRole(['supervisor']))
+             || ('roleId' in resource.data && hasRole([resource.data.roleId])))
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['confirmations', 'updatedAt', 'serverUpdatedAt']));
+    }
+
+    match /role_tasks/{roleId} {
+      allow read: if isActiveUser();
+      allow write: if hasRole(['admin']);
+    }
+
+    match /daily_activity_plans/{planId} {
+      allow read: if (isActiveUser() && resource.data.uid == request.auth.uid)
+        || hasRole(['admin', 'karu', 'manajemen', 'supervisor']);
+      allow create, update: if hasRole(['admin'])
+        || (isActiveUser() && request.resource.data.uid == request.auth.uid);
+      allow delete: if hasRole(['admin'])
+        || (isActiveUser() && resource.data.uid == request.auth.uid);
     }
 
     match /user_documents/{uid} {

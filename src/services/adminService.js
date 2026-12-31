@@ -15,8 +15,43 @@ import { ROSTER_ROLES } from './roleService.js';
 
 const LOCAL_ANNOUNCEMENT_KEY = 'pjlp_local_announcement_v1';
 const LOCAL_AUDIT_KEY = 'pjlp_local_audit_logs_v1';
+const LOCAL_BACKUP_HISTORY_KEY = 'pjlp_local_backup_history_v1';
 const LOCAL_SHIFT_SCHEDULE_KEY = 'pjlp_local_shift_schedules_v1';
 const LOCAL_ROLE_SHIFT_SCHEDULES_KEY = 'pjlp_local_role_shift_schedules_v1';
+
+let cachedClientIp = null;
+
+export async function getClientIpAddress() {
+  if (cachedClientIp) return cachedClientIp;
+  const endpoints = [
+    'https://api.ipify.org?format=json',
+    'https://api64.ipify.org?format=json'
+  ];
+  for (const url of endpoints) {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 2500) : null;
+    try {
+      const res = await fetch(url, {
+        method: 'GET',
+        signal: controller?.signal,
+        cache: 'no-store'
+      });
+      if (timer) clearTimeout(timer);
+      if (res.ok) {
+        const data = await res.json();
+        const ip = String(data?.ip || '').trim();
+        if (ip) {
+          cachedClientIp = ip;
+          return ip;
+        }
+      }
+    } catch {
+      if (timer) clearTimeout(timer);
+    }
+  }
+  const host = typeof window !== 'undefined' ? window.location?.hostname : '';
+  return host ? `${host} (Lokal)` : 'Tidak terdeteksi';
+}
 
 export const DEFAULT_SHIFT_SCHEDULES = {
   P: { code: 'P', label: 'Pagi (P)', start: '07:00', end: '14:00', breakMinutes: 60 },
@@ -434,7 +469,7 @@ export async function saveAnnouncement({ active, message, level = 'info' }, curr
   return payload;
 }
 
-export async function recordAuditLog({ action, target, detail = '' }, currentUser) {
+export async function recordAuditLog({ action, target, detail = '', ipAddress = '' }, currentUser) {
   if (!currentUser) return;
   const entry = {
     action: String(action || 'UPDATE'),
@@ -443,6 +478,7 @@ export async function recordAuditLog({ action, target, detail = '' }, currentUse
     actorUid: currentUser.uid || '',
     actorName: currentUser.displayName || currentUser.username || '-',
     actorRole: currentUser.role || '-',
+    ...(ipAddress ? { ipAddress: String(ipAddress) } : {}),
     timestamp: new Date().toISOString()
   };
 
@@ -485,6 +521,119 @@ export async function getAuditLogs(maxItems = 80) {
   } catch {
     return [];
   }
+}
+
+export async function recordBackupRestoreHistory(
+  { type = 'backup', format = 'JSON', target = '-', detail = '', ipAddress = '' },
+  currentUser
+) {
+  if (!currentUser) return null;
+  const resolvedIp = ipAddress || (await getClientIpAddress());
+  const normalizedType = String(type).toLowerCase() === 'restore' ? 'restore' : 'backup';
+  const entry = {
+    id: `bh_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    type: normalizedType,
+    format: String(format || 'JSON').toUpperCase(),
+    target: String(target || '-'),
+    detail: String(detail || ''),
+    actorUid: currentUser.uid || '',
+    actorName: currentUser.displayName || currentUser.username || '-',
+    actorRole: currentUser.role || '-',
+    ipAddress: String(resolvedIp || '-'),
+    timestamp: new Date().toISOString()
+  };
+
+  if (isFirebaseConfigured && db) {
+    try {
+      const ref = doc(db, 'app_settings', 'backup_history');
+      const snap = await getDoc(ref);
+      const existing = snap.exists() && Array.isArray(snap.data()?.items) ? snap.data().items : [];
+      const updated = [entry, ...existing].slice(0, 200);
+      await setDoc(
+        ref,
+        {
+          items: updated,
+          updatedBy: entry.actorName,
+          updatedAt: entry.timestamp,
+          serverUpdatedAt: serverTimestamp()
+        },
+        { merge: true }
+      );
+    } catch (err) {
+      console.warn('Gagal menyimpan riwayat backup/restore:', err);
+    }
+    return entry;
+  }
+
+  try {
+    const raw = localStorage.getItem(LOCAL_BACKUP_HISTORY_KEY);
+    const list = raw ? JSON.parse(raw) : [];
+    const updated = [entry, ...(Array.isArray(list) ? list : [])].slice(0, 200);
+    localStorage.setItem(LOCAL_BACKUP_HISTORY_KEY, JSON.stringify(updated));
+  } catch {
+    // Abaikan
+  }
+  return entry;
+}
+
+export async function getBackupRestoreHistory(maxItems = 100) {
+  let storedItems = [];
+
+  if (isFirebaseConfigured && db) {
+    try {
+      const snap = await getDoc(doc(db, 'app_settings', 'backup_history'));
+      if (snap.exists() && Array.isArray(snap.data()?.items)) {
+        storedItems = snap.data().items;
+      }
+    } catch {
+      storedItems = [];
+    }
+  } else {
+    try {
+      const raw = localStorage.getItem(LOCAL_BACKUP_HISTORY_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      storedItems = Array.isArray(parsed) ? parsed : [];
+    } catch {
+      storedItems = [];
+    }
+  }
+
+  // Sertakan juga catatan backup/restore lama dari audit_logs agar riwayat sebelumnya tetap terlihat
+  let legacyItems = [];
+  try {
+    const logs = await getAuditLogs(200);
+    legacyItems = logs
+      .filter((l) => ['BACKUP_JSON', 'BACKUP_CSV', 'RESTORE_JSON'].includes(l.action))
+      .map((l) => ({
+        id: `legacy_${l.id || l.timestamp}`,
+        type: l.action === 'RESTORE_JSON' ? 'restore' : 'backup',
+        format: l.action === 'BACKUP_CSV' ? 'CSV' : 'JSON',
+        target: l.target || '-',
+        detail: l.detail || '',
+        actorUid: l.actorUid || '',
+        actorName: l.actorName || '-',
+        actorRole: l.actorRole || '-',
+        ipAddress: l.ipAddress || '-',
+        timestamp: l.timestamp || ''
+      }));
+  } catch {
+    legacyItems = [];
+  }
+
+  const merged = [...storedItems];
+  for (const leg of legacyItems) {
+    const legSec = String(leg.timestamp || '').slice(0, 16);
+    const isDup = merged.some(
+      (item) =>
+        item.type === leg.type &&
+        item.actorName === leg.actorName &&
+        String(item.timestamp || '').slice(0, 16) === legSec
+    );
+    if (!isDup) merged.push(leg);
+  }
+
+  merged.sort((a, b) => String(b.timestamp || '').localeCompare(String(a.timestamp || '')));
+  return merged.slice(0, maxItems);
 }
 
 export async function restoreSystemBackup(payload, currentUser, helpers = {}) {
