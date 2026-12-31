@@ -1,3 +1,4 @@
+import { renderGroupedUnitOptions } from '../data/defaultUnits.js';
 import Chart from 'chart.js/auto';
 import Swal from 'sweetalert2';
 import { recordAuditLog } from '../services/adminService.js';
@@ -395,11 +396,11 @@ export function renderCleanerHistoryView(
               !isPersonalOnly
                 ? `<select id="ch-unit" class="input-field py-2 text-base sm:text-xs col-span-2 sm:col-span-2">
                     <option value="ALL" ${localState.unitId === 'ALL' ? 'selected' : ''}>Semua Ruangan</option>
-                    ${activeUnits
-                      .map(
+                    ${[renderGroupedUnitOptions(
+                        activeUnits,
                         (u) =>
                           `<option value="${escapeHtml(u.unitId)}" ${localState.unitId === u.unitId ? 'selected' : ''}>${escapeHtml(u.name)}</option>`
-                      )
+                      )]
                       .join('')}
                   </select>`
                 : `<div class="col-span-2 flex items-center justify-end text-xs text-slate-500">

@@ -1,3 +1,4 @@
+import { renderGroupedUnitOptions } from '../data/defaultUnits.js';
 import Swal from 'sweetalert2';
 import {
   computePlanMetrics,
@@ -248,7 +249,7 @@ export function renderHistoryView(container, state, callbacks) {
             <label class="label-field">Ruangan</label>
             <select id="hist-unit" class="input-field">
               <option value="ALL">Semua Ruangan Akses</option>
-              ${allowedUnits.map((u) => `<option value="${escapeHtml(u.unitId)}" ${filter.unitId === u.unitId ? 'selected' : ''}>${escapeHtml(u.name)}</option>`).join('')}
+              ${renderGroupedUnitOptions(allowedUnits, (u) => `<option value="${escapeHtml(u.unitId)}" ${filter.unitId === u.unitId ? 'selected' : ''}>${escapeHtml(u.name)}</option>`)}
             </select>
           </div>
           <div>

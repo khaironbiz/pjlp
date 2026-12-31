@@ -11,7 +11,7 @@ import {
   where
 } from 'firebase/firestore';
 import { db, isFirebaseConfigured } from '../firebase.js';
-import { DEFAULT_UNITS } from '../data/defaultUnits.js';
+import { DEFAULT_UNITS, normalizeFloor } from '../data/defaultUnits.js';
 import { computeReportMetrics, normalizeSdmRow } from '../utils/kpi.js';
 import { formatDateID, getShiftLabel, getTodayISO } from '../utils/format.js';
 import { getShiftInputWindow, getShiftSchedules } from './adminService.js';
@@ -313,6 +313,10 @@ export async function saveUnitConfig(unitConfig) {
     name: unitConfig.name.trim(),
     group: String(unitConfig.group || 'Pelayanan Umum').trim(),
     installationId: String(unitConfig.installationId || '').trim(),
+    building: ['A', 'B', 'C'].includes(String(unitConfig.building || '').trim().toUpperCase())
+      ? String(unitConfig.building).trim().toUpperCase()
+      : '',
+    floor: normalizeFloor(unitConfig.floor) || null,
     active: unitConfig.active !== false,
     sdmCategories: Array.isArray(unitConfig.sdmCategories) && unitConfig.sdmCategories.length > 0
       ? unitConfig.sdmCategories

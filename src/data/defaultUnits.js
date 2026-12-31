@@ -1,3 +1,54 @@
+// Hirarki lokasi: Gedung -> Lantai -> Ruangan
+export const BUILDING_OPTIONS = [
+  { id: 'A', label: 'Gedung A' },
+  { id: 'B', label: 'Gedung B' },
+  { id: 'C', label: 'Gedung C' }
+];
+
+// SB = Semi Basement, lalu Lantai 1-16
+export const FLOOR_OPTIONS = ['SB', ...Array.from({ length: 16 }, (_, i) => String(i + 1))];
+
+export function normalizeFloor(value) {
+  const v = String(value ?? '').trim().toUpperCase();
+  return FLOOR_OPTIONS.includes(v) ? v : '';
+}
+
+export function formatFloorLabel(floor) {
+  const f = normalizeFloor(floor);
+  if (!f) return '';
+  return f === 'SB' ? 'Semi Basement (SB)' : `Lantai ${f}`;
+}
+
+export function formatUnitLocation(unit) {
+  if (!unit?.building || !normalizeFloor(unit?.floor)) return '';
+  return `Gedung ${unit.building} • ${formatFloorLabel(unit.floor)}`;
+}
+
+/**
+ * Render <option> ruangan dikelompokkan per Gedung -> Lantai memakai <optgroup>.
+ * Urutan ruangan di dalam tiap grup mengikuti urutan array asli.
+ * @param {Array} units
+ * @param {(u:object)=>string} renderOption fungsi pembentuk HTML <option>
+ */
+export function renderGroupedUnitOptions(units, renderOption) {
+  const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+  const groups = new Map();
+  for (const u of units || []) {
+    const fIdx = FLOOR_OPTIONS.indexOf(normalizeFloor(u?.floor));
+    const key = u?.building && fIdx >= 0 ? `${u.building}|${String(fIdx).padStart(2, '0')}` : 'zz|99';
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(u);
+  }
+  return [...groups.keys()]
+    .sort()
+    .map((key) => {
+      const list = groups.get(key);
+      const label = key === 'zz|99' ? 'Lokasi belum diatur' : formatUnitLocation(list[0]);
+      return `<optgroup label="${esc(label)}">${list.map(renderOption).join('')}</optgroup>`;
+    })
+    .join('');
+}
+
 export const DEFAULT_SDM_CATEGORIES = [
   { id: 'asper', label: 'SDM Asper' },
   { id: 'cleaner', label: 'SDM Cleaner' },

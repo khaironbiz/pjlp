@@ -1,3 +1,4 @@
+import { renderGroupedUnitOptions } from '../data/defaultUnits.js';
 import {
   BarController,
   BarElement,
@@ -514,9 +515,7 @@ export function renderReportView(container, state, callbacks) {
           <label class="label-field">Ruangan</label>
           <select id="recap-unit" class="input-field">
             ${fullAccess ? `<option value="ALL">Semua Ruangan (${units.filter((u) => u.active !== false).length} Unit)</option>` : ''}
-            ${allowedUnits
-              .map((u) => `<option value="${escapeHtml(u.unitId)}" ${u.unitId === filter.unitId ? 'selected' : ''}>${escapeHtml(u.name)}</option>`)
-              .join('')}
+            ${renderGroupedUnitOptions(allowedUnits, (u) => `<option value="${escapeHtml(u.unitId)}" ${u.unitId === filter.unitId ? 'selected' : ''}>${escapeHtml(u.name)}</option>`)}
           </select>
         </div>
       </div>

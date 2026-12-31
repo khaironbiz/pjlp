@@ -1,3 +1,4 @@
+import { renderGroupedUnitOptions } from '../data/defaultUnits.js';
 import { confirmDialog, successAlert } from '../utils/dialog.js';
 import { computePlanMetrics, queryDailyActivityPlans } from '../services/activityService.js';
 import {
@@ -748,13 +749,11 @@ export function renderFormView(container, state, callbacks) {
           <div>
             <label class="label-field">Ruangan / Unit</label>
             <select id="field-unit" class="input-field" ${readOnly ? 'disabled' : ''}>
-              ${allowedUnits
-                .map((u) => {
+              ${renderGroupedUnitOptions(allowedUnits, (u) => {
                   const inst = (state.installations || []).find((i) => i.installationId === u.installationId);
                   const meta = inst ? inst.name : u.group;
                   return `<option value="${escapeHtml(u.unitId)}" ${u.unitId === report.unitId ? 'selected' : ''}>${escapeHtml(u.name)} (${escapeHtml(meta || '-')})</option>`;
-                })
-                .join('')}
+                })}
             </select>
           </div>
           <div class="grid grid-cols-2 gap-2.5 sm:contents">

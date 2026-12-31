@@ -2,7 +2,8 @@ import {
   CLEANER_LOCATION_TYPES,
   FACILITY_ISSUE_CATEGORIES,
   FACILITY_ISSUE_URGENCIES,
-  buildTemplateCleanerLocations
+  buildTemplateCleanerLocations,
+  renderGroupedUnitOptions
 } from '../data/defaultUnits.js';
 import {
   DEFAULT_ROLE_SHIFT_LIST,
@@ -388,13 +389,11 @@ export function renderCleanerFormView(container, state, callbacks, options = {})
             <div>
               <label class="label-field">Ruangan / Unit Tugas</label>
               <select id="cl-unit" class="input-field">
-                ${prioritizedUnits
-                  .map((u) => {
+                ${renderGroupedUnitOptions(prioritizedUnits, (u) => {
                     const locCnt = (u.cleanerLocations || []).filter((l) => l.active !== false).length;
                     const isAssigned = userUnitIds.includes(u.unitId);
                     return `<option value="${escapeHtml(u.unitId)}" ${u.unitId === localState.unitId ? 'selected' : ''}>${escapeHtml(u.name)}${isAssigned ? ' ★' : ''} (${locCnt} zona)</option>`;
-                  })
-                  .join('')}
+                  })}
               </select>
             </div>
           </div>
@@ -1024,12 +1023,11 @@ export function renderCleanerFormView(container, state, callbacks, options = {})
           <div>
             <label class="label-field">Ruangan / Unit</label>
             <select id="fi-unit" class="input-field">
-              ${prioritizedUnits
-                .map(
-                  (u) =>
-                    `<option value="${escapeHtml(u.unitId)}" ${u.unitId === f.unitId ? 'selected' : ''}>${escapeHtml(u.name)}</option>`
-                )
-                .join('')}
+              ${renderGroupedUnitOptions(
+                prioritizedUnits,
+                (u) =>
+                  `<option value="${escapeHtml(u.unitId)}" ${u.unitId === f.unitId ? 'selected' : ''}>${escapeHtml(u.name)}</option>`
+              )}
             </select>
           </div>
           <div>

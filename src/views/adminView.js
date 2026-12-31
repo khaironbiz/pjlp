@@ -2,6 +2,11 @@ import Swal from 'sweetalert2';
 import {
   CLEANER_LOCATION_TYPES,
   DEFAULT_SDM_CATEGORIES,
+  BUILDING_OPTIONS,
+  FLOOR_OPTIONS,
+  formatUnitLocation,
+  formatFloorLabel,
+  normalizeFloor,
   buildTemplateCleanerLocations,
   getDefaultCheckItemsForLocationType
 } from '../data/defaultUnits.js';
@@ -158,6 +163,7 @@ export function renderAdminView(container, state, callbacks, section = 'admin_ro
 
   // Master filter state
   let unitInstallationFilter = 'ALL';
+  let unitBuildingFilter = 'ALL';
   const instFilter = {
     search: '',
     status: 'ALL'
@@ -1095,6 +1101,8 @@ export function renderAdminView(container, state, callbacks, section = 'admin_ro
       name: '',
       group: 'Pelayanan Umum',
       installationId: '',
+      building: '',
+      floor: null,
       active: true,
       checklistItems: [
         { id: 'c1', label: 'Kebersihan area pelayanan & toilet' },
@@ -1107,6 +1115,8 @@ export function renderAdminView(container, state, callbacks, section = 'admin_ro
       (i) => i.active !== false || i.installationId === formUnit.installationId
     );
     const visibleUnits = state.units.filter((u) => {
+      if (unitBuildingFilter === 'NONE' && u.building && u.floor) return false;
+      if (unitBuildingFilter !== 'ALL' && unitBuildingFilter !== 'NONE' && u.building !== unitBuildingFilter) return false;
       if (unitInstallationFilter === 'ALL') return true;
       if (unitInstallationFilter === 'NONE') return !u.installationId;
       return u.installationId === unitInstallationFilter;
@@ -1275,6 +1285,15 @@ export function renderAdminView(container, state, callbacks, section = 'admin_ro
     host.innerHTML = `
       <div class="space-y-4">
       ${cleanerMappingPanelHtml}
+      ${(() => {
+        const missing = (state.units || []).filter((u) => !u.building || !u.floor).length;
+        return missing > 0
+          ? `<div class="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs text-rose-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <span><strong>${missing} ruangan</strong> belum memiliki Gedung/Lantai. Setiap ruangan wajib memiliki Gedung &amp; Lantai.</span>
+              <button type="button" id="btn-show-missing-loc" class="btn-secondary touch-manipulation text-xs py-2 px-3 w-full sm:w-auto">Tampilkan &amp; Lengkapi</button>
+            </div>`
+          : '';
+      })()}
       <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
         <div class="card p-4 lg:col-span-5 space-y-3 h-fit">
           <div class="flex items-center justify-between border-b border-slate-100 pb-2">
@@ -1289,6 +1308,22 @@ export function renderAdminView(container, state, callbacks, section = 'admin_ro
             <div>
               <label class="label-field">Nama Ruangan</label>
               <input id="u-name" type="text" required class="input-field" placeholder="Contoh: IGD / Poliklinik Saraf" value="${escapeHtml(formUnit.name)}" />
+            </div>
+            <div class="grid grid-cols-2 gap-2">
+              <div>
+                <label class="label-field">Gedung <span class="text-rose-600">*</span></label>
+                <select id="u-building" required class="input-field touch-manipulation">
+                  <option value="">-- Pilih --</option>
+                  ${BUILDING_OPTIONS.map((b) => `<option value="${b.id}" ${formUnit.building === b.id ? 'selected' : ''}>${b.label}</option>`).join('')}
+                </select>
+              </div>
+              <div>
+                <label class="label-field">Lantai <span class="text-rose-600">*</span></label>
+                <select id="u-floor" required class="input-field touch-manipulation">
+                  <option value="">-- Pilih --</option>
+                  ${FLOOR_OPTIONS.map((f) => `<option value="${f}" ${normalizeFloor(formUnit.floor) === f ? 'selected' : ''}>${formatFloorLabel(f)}</option>`).join('')}
+                </select>
+              </div>
             </div>
             <div>
               <label class="label-field">Instalasi (1 Ruangan = 1 Instalasi)</label>
@@ -1323,7 +1358,12 @@ export function renderAdminView(container, state, callbacks, section = 'admin_ro
           <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
             <h3 class="text-sm font-bold text-slate-800">Master Ruangan (${visibleUnits.length} / ${state.units.length} Unit)</h3>
             <div class="flex flex-wrap items-center gap-2">
-              <select id="unit-filter-inst" class="input-field py-1.5 text-xs w-48">
+              <select id="unit-filter-building" class="input-field py-1.5 text-xs w-full sm:w-36">
+                <option value="ALL" ${unitBuildingFilter === 'ALL' ? 'selected' : ''}>Semua Gedung</option>
+                ${BUILDING_OPTIONS.map((b) => `<option value="${b.id}" ${unitBuildingFilter === b.id ? 'selected' : ''}>${b.label}</option>`).join('')}
+                <option value="NONE" ${unitBuildingFilter === 'NONE' ? 'selected' : ''}>Belum Ada Gedung/Lantai</option>
+              </select>
+              <select id="unit-filter-inst" class="input-field py-1.5 text-xs w-full sm:w-48">
                 <option value="ALL" ${unitInstallationFilter === 'ALL' ? 'selected' : ''}>Semua Instalasi</option>
                 ${instList
                   .map(
@@ -1360,6 +1400,11 @@ export function renderAdminView(container, state, callbacks, section = 'admin_ro
                             </div>
                             <div class="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-1.5">
                               ${
+                                formatUnitLocation(u)
+                                  ? `<span class="inline-flex items-center rounded bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 text-[11px] font-medium text-indigo-800">${escapeHtml(formatUnitLocation(u))}</span>`
+                                  : `<span class="inline-flex items-center rounded bg-rose-50 border border-rose-200 px-1.5 py-0.5 text-[11px] text-rose-800">Gedung/Lantai belum diisi</span>`
+                              }
+                              ${
                                 inst
                                   ? `<span class="inline-flex items-center rounded bg-teal-50 border border-teal-200 px-1.5 py-0.5 text-[11px] font-medium text-teal-800">${escapeHtml(inst.name)}</span>`
                                   : `<span class="inline-flex items-center rounded bg-amber-50 border border-amber-200 px-1.5 py-0.5 text-[11px] text-amber-800">Belum ada instalasi</span>`
@@ -1390,6 +1435,17 @@ export function renderAdminView(container, state, callbacks, section = 'admin_ro
       renderUnitsSection(host);
     });
 
+    host.querySelector('#btn-show-missing-loc')?.addEventListener('click', () => {
+      unitBuildingFilter = 'NONE';
+      unitInstallationFilter = 'ALL';
+      renderUnitsSection(host);
+    });
+
+    host.querySelector('#unit-filter-building')?.addEventListener('change', (e) => {
+      unitBuildingFilter = e.target.value || 'ALL';
+      renderUnitsSection(host);
+    });
+
     host.querySelector('#unit-filter-inst')?.addEventListener('change', (e) => {
       unitInstallationFilter = e.target.value || 'ALL';
       renderUnitsSection(host);
@@ -1411,6 +1467,12 @@ export function renderAdminView(container, state, callbacks, section = 'admin_ro
       const unitId = host.querySelector('#u-id').value;
       const name = host.querySelector('#u-name').value;
       const installationId = host.querySelector('#u-installation')?.value || '';
+      const building = host.querySelector('#u-building')?.value || '';
+      const floor = normalizeFloor(host.querySelector('#u-floor')?.value);
+      if (!building || !floor) {
+        callbacks.onToast('Gedung dan Lantai wajib dipilih untuk setiap ruangan.', 'error');
+        return;
+      }
       const group = host.querySelector('#u-group').value;
       const lines = host
         .querySelector('#u-checklist')
@@ -1463,6 +1525,8 @@ export function renderAdminView(container, state, callbacks, section = 'admin_ro
           name,
           group,
           installationId,
+          building,
+          floor,
           active: editingUnit ? editingUnit.active !== false : true,
           checklistItems,
           sdmCategories
@@ -1472,7 +1536,7 @@ export function renderAdminView(container, state, callbacks, section = 'admin_ro
           {
             action: editingUnit ? 'EDIT_UNIT' : 'ADD_UNIT',
             target: unitId,
-            detail: `${name} | Instalasi: ${instName} (${sdmCategories.length} SDM, ${checklistItems.length} ceklis)`
+            detail: `${name} | Gedung ${building} ${formatFloorLabel(floor)} | Instalasi: ${instName} (${sdmCategories.length} SDM, ${checklistItems.length} ceklis)`
           },
           currentUser
         );
