@@ -1,4 +1,5 @@
 import { confirmDialog, successAlert } from '../utils/dialog.js';
+import { computePlanMetrics, queryDailyActivityPlans } from '../services/activityService.js';
 import {
   DEFAULT_SHIFT_SCHEDULES,
   SHIFT_INPUT_GRACE_HOURS,
@@ -723,6 +724,8 @@ export function renderFormView(container, state, callbacks) {
 
       <div id="prev-handover-card" class="hidden card p-3.5 border-amber-200 bg-amber-50/50 space-y-2 text-xs"></div>
 
+      <div id="pjlp-shift-summary-card" class="hidden card p-3.5 border-teal-200 bg-teal-50/40 space-y-2 text-xs"></div>
+
       <!-- Bagian A -->
       <section class="card p-3.5 sm:p-5 space-y-3.5">
         <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
@@ -1119,6 +1122,60 @@ export function renderFormView(container, state, callbacks) {
 
   loadPreviousUnitContext();
 
+  // Muat ringkasan laporan kegiatan petugas PJLP untuk tanggal & shift ini
+  async function loadPjlpShiftSummary() {
+    const card = container.querySelector('#pjlp-shift-summary-card');
+    if (!card || !report.date) return;
+    try {
+      const allDayPlans = await queryDailyActivityPlans({ date: report.date });
+      const shiftPlans = allDayPlans.filter(
+        (p) => p.roleId !== 'supervisor' && (!report.shiftCode || p.shiftCode === report.shiftCode)
+      );
+      if (shiftPlans.length === 0) {
+        card.classList.add('hidden');
+        return;
+      }
+      const submittedCnt = shiftPlans.filter((p) => p.status === 'submitted' || p.status === 'approved').length;
+      card.classList.remove('hidden');
+      card.innerHTML = `
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <span class="font-bold text-teal-900">Ringkasan Laporan Petugas PJLP — ${escapeHtml(formatDateID(report.date))} (Shift ${escapeHtml(report.shiftCode || '-')})</span>
+            <span class="ml-1 text-teal-700">• ${shiftPlans.length} petugas tercatat (${submittedCnt} terkirim/disetujui)</span>
+          </div>
+          <button type="button" id="btn-form-open-pjlp-recap" class="text-teal-700 font-semibold hover:underline">Lihat &amp; Verifikasi →</button>
+        </div>
+        <div class="flex flex-wrap gap-1.5">
+          ${shiftPlans
+            .slice(0, 12)
+            .map((p) => {
+              const m = computePlanMetrics(p);
+              const badgeCls =
+                p.status === 'approved'
+                  ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                  : p.status === 'submitted'
+                    ? 'bg-sky-100 text-sky-800 border-sky-200'
+                    : 'bg-white text-slate-700 border-slate-200';
+              return `
+                <span class="inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] ${badgeCls}">
+                  <strong class="uppercase">${escapeHtml(p.roleId)}</strong>: ${escapeHtml(p.userName || '-')}
+                  <span class="font-mono">(${m.achievementPct}%)</span>
+                </span>
+              `;
+            })
+            .join('')}
+        </div>
+      `;
+      card.querySelector('#btn-form-open-pjlp-recap')?.addEventListener('click', () => {
+        callbacks.onNavigate('history', { subTab: 'pjlp_activities' });
+      });
+    } catch {
+      card.classList.add('hidden');
+    }
+  }
+
+  loadPjlpShiftSummary();
+
   // Wire Part A
   function switchReportUnit(newUnit) {
     if (!newUnit) return;
@@ -1144,6 +1201,7 @@ export function renderFormView(container, state, callbacks) {
     renderChecklistRows();
     updateLiveKpiDom();
     loadPreviousUnitContext();
+    loadPjlpShiftSummary();
   }
 
   container.querySelector('#field-unit')?.addEventListener('change', (e) => {

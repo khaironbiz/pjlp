@@ -249,6 +249,57 @@ export async function seedDefaultUnitsToFirestore() {
   return getUnitConfigs();
 }
 
+export function normalizeCleanerLocations(rawLocations, unitId = 'unit') {
+  const cleanUnit = String(unitId || 'unit').trim().toLowerCase().replace(/[^a-z0-9-_]/g, '-') || 'unit';
+  if (!Array.isArray(rawLocations)) return [];
+  const usedIds = new Set();
+  return rawLocations
+    .map((loc, idx) => {
+      const name = String(loc?.name || '').trim();
+      if (!name) return null;
+      let rawId = String(loc?.locationId || '').trim().toLowerCase().replace(/[^a-z0-9-_]/g, '-');
+      if (!rawId) {
+        const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32) || `loc-${idx + 1}`;
+        rawId = `${cleanUnit}-${slug}`;
+      }
+      let uniqueId = rawId;
+      let suffix = 2;
+      while (usedIds.has(uniqueId)) {
+        uniqueId = `${rawId}-${suffix}`;
+        suffix += 1;
+      }
+      usedIds.add(uniqueId);
+      const rawChecks = Array.isArray(loc?.checkItems) ? loc.checkItems : [];
+      const checkItems = rawChecks
+        .map((c, cIdx) => {
+          const label = String(c?.label || c || '').trim();
+          if (!label) return null;
+          const cid = String(c?.id || label.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 28) || `chk_${cIdx + 1}`).trim();
+          return { id: cid, label };
+        })
+        .filter(Boolean);
+      return {
+        locationId: uniqueId,
+        name,
+        locationType: String(loc?.locationType || 'umum').trim(),
+        zoneGroup: String(loc?.zoneGroup || '').trim(),
+        order: Number.isFinite(Number(loc?.order)) ? Number(loc.order) : idx + 1,
+        active: loc?.active !== false,
+        checkItems:
+          checkItems.length > 0
+            ? checkItems
+            : [
+                { id: 'lantai', label: 'Kondisi Lantai' },
+                { id: 'dinding', label: 'Kondisi Dinding' },
+                { id: 'langit_langit', label: 'Kondisi Langit-langit' },
+                { id: 'aroma', label: 'Aroma / Bau' }
+              ]
+      };
+    })
+    .filter(Boolean)
+    .sort((a, b) => a.order - b.order);
+}
+
 export async function saveUnitConfig(unitConfig) {
   const cleanId = String(unitConfig.unitId || '')
     .trim()
@@ -268,6 +319,9 @@ export async function saveUnitConfig(unitConfig) {
       : DEFAULT_UNITS[0].sdmCategories,
     checklistItems: Array.isArray(unitConfig.checklistItems) ? unitConfig.checklistItems : []
   };
+  if (Array.isArray(unitConfig.cleanerLocations)) {
+    payload.cleanerLocations = normalizeCleanerLocations(unitConfig.cleanerLocations, cleanId);
+  }
 
   if (isFirebaseConfigured && db) {
     await setDoc(
@@ -281,12 +335,39 @@ export async function saveUnitConfig(unitConfig) {
   const units = readLocalUnits();
   const idx = units.findIndex((u) => u.unitId === cleanId);
   if (idx >= 0) {
-    units[idx] = { ...payload, updatedAt: new Date().toISOString() };
+    units[idx] = { ...units[idx], ...payload, updatedAt: new Date().toISOString() };
   } else {
     units.push({ ...payload, updatedAt: new Date().toISOString() });
   }
   writeLocalUnits(units);
   return payload;
+}
+
+export async function saveUnitCleanerLocations(unitId, rawLocations) {
+  const cleanId = String(unitId || '').trim().toLowerCase();
+  if (!cleanId) throw new Error('ID Ruangan tidak valid.');
+  const normalized = normalizeCleanerLocations(rawLocations, cleanId);
+
+  if (isFirebaseConfigured && db) {
+    await setDoc(
+      doc(db, 'unit_configs', cleanId),
+      { cleanerLocations: normalized, updatedAt: serverTimestamp() },
+      { merge: true }
+    );
+    return normalized;
+  }
+
+  const units = readLocalUnits();
+  const idx = units.findIndex((u) => u.unitId === cleanId);
+  if (idx >= 0) {
+    units[idx] = {
+      ...units[idx],
+      cleanerLocations: normalized,
+      updatedAt: new Date().toISOString()
+    };
+    writeLocalUnits(units);
+  }
+  return normalized;
 }
 
 export async function toggleUnitActive(unitId, active) {
@@ -514,6 +595,32 @@ export async function queryShiftReports({ unitId = 'ALL', year = null, month = n
     reports = reports.filter((r) => Number(r.month) === Number(month));
   }
   return reports.sort((a, b) => String(b.date).localeCompare(String(a.date)));
+}
+
+export async function queryShiftReportsByDate(dateISO, currentUser) {
+  if (!currentUser || !dateISO) return [];
+
+  if (isFirebaseConfigured && db) {
+    const q = query(collection(db, 'shift_reports'), where('date', '==', dateISO));
+    const snap = await getDocs(q);
+    let results = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    if (!isFullAccessRole(currentUser.role)) {
+      const allowed = new Set(currentUser.units || []);
+      results = results.filter(
+        (r) => allowed.has(r.unitId) || r.supervisor?.uid === currentUser.uid
+      );
+    }
+    return results;
+  }
+
+  let reports = readLocalReports().filter((r) => r.date === dateISO);
+  if (!isFullAccessRole(currentUser.role)) {
+    const allowed = new Set(currentUser.units || []);
+    reports = reports.filter(
+      (r) => allowed.has(r.unitId) || r.supervisor?.uid === currentUser.uid
+    );
+  }
+  return reports;
 }
 
 const SHIFT_RANK = { P: 1, S: 2, M: 3 };

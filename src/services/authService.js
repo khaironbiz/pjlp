@@ -533,10 +533,45 @@ export async function changeCurrentPassword(newPassword, currentUser) {
   writeLocalUsers(users);
 }
 
-export async function listActiveUsers() {
+const USERS_CACHE_TTL_MS = 2 * 60 * 1000; // 2 menit
+let cachedAllUsers = null;
+let cachedAllUsersAt = 0;
+let cachedActiveUsers = null;
+let cachedActiveUsersAt = 0;
+
+export function invalidateUsersCache() {
+  cachedAllUsers = null;
+  cachedAllUsersAt = 0;
+  cachedActiveUsers = null;
+  cachedActiveUsersAt = 0;
+}
+
+function filterActiveUsersFromList(list) {
+  return (list || [])
+    .filter((u) => !u.isInvite && u.active !== false && u.active !== 'false' && !isGuestUser(u))
+    .sort((a, b) =>
+      String(a.displayName || a.username || '').localeCompare(
+        String(b.displayName || b.username || ''),
+        'id'
+      )
+    );
+}
+
+export async function listActiveUsers({ forceRefresh = false } = {}) {
+  const now = Date.now();
+  if (!forceRefresh) {
+    if (cachedActiveUsers && now - cachedActiveUsersAt < USERS_CACHE_TTL_MS) {
+      return cachedActiveUsers;
+    }
+    if (cachedAllUsers && now - cachedAllUsersAt < USERS_CACHE_TTL_MS) {
+      cachedActiveUsers = filterActiveUsersFromList(cachedAllUsers);
+      cachedActiveUsersAt = now;
+      return cachedActiveUsers;
+    }
+  }
   if (isFirebaseConfigured && db) {
     const snap = await getDocs(collection(db, 'users'));
-    return snap.docs
+    const list = snap.docs
       .map((d) => {
         const data = d.data();
         const roles = normalizeUserRoles(data);
@@ -549,8 +584,11 @@ export async function listActiveUsers() {
           'id'
         )
       );
+    cachedActiveUsers = list;
+    cachedActiveUsersAt = now;
+    return list;
   }
-  return readLocalUsers()
+  const localList = readLocalUsers()
     .filter((u) => u.active !== false && !isGuestUser(u))
     .map(sanitizeUserForSession)
     .sort((a, b) =>
@@ -559,9 +597,16 @@ export async function listActiveUsers() {
         'id'
       )
     );
+  cachedActiveUsers = localList;
+  cachedActiveUsersAt = now;
+  return localList;
 }
 
-export async function listUsers() {
+export async function listUsers({ forceRefresh = false } = {}) {
+  const now = Date.now();
+  if (!forceRefresh && cachedAllUsers && now - cachedAllUsersAt < USERS_CACHE_TTL_MS) {
+    return cachedAllUsers;
+  }
   if (isFirebaseConfigured && db) {
     const [usersSnap, invitesSnap] = await Promise.all([
       getDocs(collection(db, 'users')),
@@ -597,9 +642,19 @@ export async function listUsers() {
       })
       .filter((inv) => !existingEmails.has(String(inv.email || '').trim().toLowerCase()));
 
-    return [...activeUsers, ...pendingInvites];
+    const combined = [...activeUsers, ...pendingInvites];
+    cachedAllUsers = combined;
+    cachedAllUsersAt = now;
+    cachedActiveUsers = filterActiveUsersFromList(combined);
+    cachedActiveUsersAt = now;
+    return combined;
   }
-  return readLocalUsers().map(sanitizeUserForSession);
+  const localCombined = readLocalUsers().map(sanitizeUserForSession);
+  cachedAllUsers = localCombined;
+  cachedAllUsersAt = now;
+  cachedActiveUsers = filterActiveUsersFromList(localCombined);
+  cachedActiveUsersAt = now;
+  return localCombined;
 }
 
 export async function saveUserProfile(userPayload) {
@@ -675,6 +730,7 @@ export async function saveUserProfile(userPayload) {
           // Abaikan
         }
       }
+      invalidateUsersCache();
       return { uid: userPayload.uid, ...data };
     }
 
@@ -690,6 +746,7 @@ export async function saveUserProfile(userPayload) {
         // Abaikan
       }
     }
+    invalidateUsersCache();
     return { uid: `invite:${cleanEmail}`, inviteId: cleanEmail, isInvite: true, ...data };
   }
 
@@ -713,6 +770,7 @@ export async function saveUserProfile(userPayload) {
       updatedAt: new Date().toISOString()
     };
     writeLocalUsers(users);
+    invalidateUsersCache();
     return sanitizeUserForSession(users[existingIdx]);
   }
 
@@ -734,6 +792,7 @@ export async function saveUserProfile(userPayload) {
   };
   users.push(newUser);
   writeLocalUsers(users);
+  invalidateUsersCache();
   return sanitizeUserForSession(newUser);
 }
 
@@ -747,6 +806,7 @@ export async function deleteUserProfile(targetUser, currentUser) {
     const emailLower = String(targetUser.email || targetUser.inviteId || '').trim().toLowerCase();
     if (targetUser.isInvite && emailLower) {
       await deleteDoc(doc(db, 'user_invites', emailLower));
+      invalidateUsersCache();
       return;
     }
     if (targetUser.uid && !String(targetUser.uid).startsWith('invite:')) {
@@ -759,11 +819,13 @@ export async function deleteUserProfile(targetUser, currentUser) {
         // Abaikan jika tidak ada dokumen invite
       }
     }
+    invalidateUsersCache();
     return;
   }
 
   const users = readLocalUsers().filter((u) => u.uid !== targetUser.uid);
   writeLocalUsers(users);
+  invalidateUsersCache();
 }
 
 export async function sendUserPasswordReset(email) {

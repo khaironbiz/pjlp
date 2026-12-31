@@ -37,6 +37,8 @@ import {
 import { getUnitConfigs } from './services/reportService.js';
 import { escapeHtml, formatDateID, getTodayISO } from './utils/format.js';
 import { renderAdminView } from './views/adminView.js';
+import { renderCleanerFormView } from './views/cleanerFormView.js';
+import { renderCleanerHistoryView } from './views/cleanerHistoryView.js';
 import { createEmptyReport, renderFormView } from './views/formView.js';
 import { clearGuestWelcomeTimer, renderGuestWelcomeView } from './views/guestWelcomeView.js';
 import { renderHistoryView } from './views/historyView.js';
@@ -119,6 +121,10 @@ function getVisibleTabs(user) {
   if (canViewReportRecap(user)) {
     tabs.push({ id: 'history', label: 'Laporan' });
   }
+  if (user?.role === 'cleaner') {
+    tabs.push({ id: 'cleaner_form', label: 'Laporan Cleaner' });
+    tabs.push({ id: 'cleaner_history', label: 'Kinerja Saya' });
+  }
   tabs.push({
     id: 'roster',
     label: canViewReportRecap(user) ? 'Roster Jaga' : 'My Roster'
@@ -156,6 +162,9 @@ function isTabAllowed(tabId, user) {
   }
   if (tabId === 'history' || tabId === 'report') {
     return canViewReportRecap(user);
+  }
+  if (tabId === 'cleaner_form' || tabId === 'cleaner_history') {
+    return user?.role === 'cleaner' || canAccessAdminPanel(user);
   }
   if (
     tabId === 'admin' ||
@@ -318,6 +327,24 @@ function renderActiveView() {
     case 'history':
       if (canViewReportRecap(state.currentUser)) {
         renderHistoryView(viewRoot, state, callbacks);
+      } else {
+        state.activeTab = 'roster';
+        renderShell();
+      }
+      break;
+    case 'cleaner_form':
+      if (state.currentUser?.role === 'cleaner' || canAccessAdminPanel(state.currentUser)) {
+        renderCleanerFormView(viewRoot, state, callbacks);
+      } else {
+        state.activeTab = 'roster';
+        renderShell();
+      }
+      break;
+    case 'cleaner_history':
+      if (state.currentUser?.role === 'cleaner' || canAccessAdminPanel(state.currentUser)) {
+        renderCleanerHistoryView(viewRoot, state, callbacks, {
+          isPersonalOnly: state.currentUser?.role === 'cleaner'
+        });
       } else {
         state.activeTab = 'roster';
         renderShell();
@@ -561,12 +588,13 @@ async function initAuthenticatedApp(user) {
 
   appRoot.innerHTML = `<div class="min-h-screen flex items-center justify-center text-sm text-slate-500">Memuat konfigurasi ruangan...</div>`;
   try {
-    const [units, installations, roles, users, announcement, shiftSchedules, institutionProfile, holidays] =
+    const isAdmin = canAccessAdminPanel(user);
+    const [units, installations, roles, usersOrAll, announcement, shiftSchedules, institutionProfile, holidays] =
       await Promise.all([
         getUnitConfigs(),
         getInstallations().catch(() => []),
         getRoles().catch(() => []),
-        listActiveUsers().catch(() => []),
+        (isAdmin ? listUsers() : listActiveUsers()).catch(() => []),
         getAnnouncement().catch(() => ({ active: false, message: '', level: 'info' })),
         getShiftSchedules().catch(() => DEFAULT_SHIFT_SCHEDULES),
         getInstitutionProfile().catch(() => ({ ...DEFAULT_INSTITUTION_PROFILE })),
@@ -575,7 +603,15 @@ async function initAuthenticatedApp(user) {
     state.units = units;
     state.installations = installations;
     state.roles = roles;
-    state.users = users;
+    if (isAdmin) {
+      state.users = usersOrAll.filter((u) => !u.isInvite && u.active !== false && !isGuestUser(u));
+      state.pendingGuestCount = usersOrAll.filter(
+        (u) => !u.isInvite && isGuestUser(u) && u.approvalStatus !== 'rejected'
+      ).length;
+    } else {
+      state.users = usersOrAll;
+      state.pendingGuestCount = 0;
+    }
     state.announcement = announcement;
     state.shiftSchedules = shiftSchedules;
     state.institutionProfile = institutionProfile;
@@ -586,20 +622,11 @@ async function initAuthenticatedApp(user) {
     state.installations = [];
     state.roles = [];
     state.users = [];
+    state.pendingGuestCount = 0;
     state.announcement = { active: false, message: '', level: 'info' };
     state.shiftSchedules = DEFAULT_SHIFT_SCHEDULES;
     state.institutionProfile = { ...DEFAULT_INSTITUTION_PROFILE };
     state.holidays = [];
-  }
-
-  state.pendingGuestCount = 0;
-  if (canAccessAdminPanel(user)) {
-    listUsers()
-      .then((all) => {
-        const cnt = all.filter((u) => !u.isInvite && isGuestUser(u) && u.approvalStatus !== 'rejected').length;
-        updateNavPendingBadge(cnt);
-      })
-      .catch(() => {});
   }
 
   const activeUnits = state.units.filter((u) => u.active !== false);

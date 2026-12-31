@@ -5,6 +5,186 @@ export const DEFAULT_SDM_CATEGORIES = [
   { id: 'nonasper', label: 'SDM Non-Asper (Porter / Pramusaji)' }
 ];
 
+export const DEFAULT_CLEANER_CHECK_ITEMS = [
+  { id: 'lantai', label: 'Kondisi Lantai', core: true },
+  { id: 'dinding', label: 'Kondisi Dinding', core: true },
+  { id: 'langit_langit', label: 'Kondisi Langit-langit', core: true },
+  { id: 'aroma', label: 'Aroma / Bau', core: true }
+];
+
+export const CLEANER_LOCATION_TYPES = [
+  {
+    id: 'ruang_tindakan',
+    label: 'Ruang Tindakan / Pelayanan',
+    extraChecks: [
+      { id: 'permukaan_kaca', label: 'Permukaan / Kaca / Meja' },
+      { id: 'sampah_medis', label: 'Tempat Sampah Medis & Non-Medis' }
+    ]
+  },
+  {
+    id: 'toilet',
+    label: 'Toilet / Kamar Mandi',
+    extraChecks: [
+      { id: 'kloset_wastafel', label: 'Kloset, Urinoir & Wastafel' },
+      { id: 'tisu_sabun', label: 'Stok Tisu & Sabun Cuci Tangan' },
+      { id: 'sampah_toilet', label: 'Tempat Sampah Toilet' }
+    ]
+  },
+  {
+    id: 'ruang_rawat',
+    label: 'Ruang Rawat / Observasi',
+    extraChecks: [
+      { id: 'kaca_jendela', label: 'Kaca, Jendela & Tirai' },
+      { id: 'sampah_rawat', label: 'Tempat Sampah Medis & Non-Medis' }
+    ]
+  },
+  {
+    id: 'koridor',
+    label: 'Koridor / Ruang Tunggu / Lobi',
+    extraChecks: [
+      { id: 'kaca_pintu', label: 'Kaca, Pintu & Kursi Tunggu' },
+      { id: 'sampah_umum', label: 'Tempat Sampah Umum' }
+    ]
+  },
+  {
+    id: 'tps_limbah',
+    label: 'Area Limbah / Spoelhoek / Janitor',
+    extraChecks: [
+      { id: 'bak_limbah', label: 'Bak Spoelhoek & Saluran Air' },
+      { id: 'pemilahan_sampah', label: 'Pemilahan & Kebersihan Wadah Limbah' }
+    ]
+  },
+  {
+    id: 'umum',
+    label: 'Area Umum Lainnya',
+    extraChecks: []
+  }
+];
+
+export const FACILITY_ISSUE_CATEGORIES = [
+  'Air & Sanitasi',
+  'Listrik & Lampu',
+  'Bangunan / Plafon / Lantai',
+  'Pintu / Jendela / Kunci',
+  'AC / Ventilasi',
+  'Lainnya'
+];
+
+export const FACILITY_ISSUE_URGENCIES = [
+  { id: 'Ringan', label: 'Ringan', desc: 'Tidak mengganggu layanan langsung' },
+  { id: 'Sedang', label: 'Sedang', desc: 'Mengganggu kenyamanan / kebersihan' },
+  { id: 'Darurat', label: 'Darurat', desc: 'Membahayakan / menghambat layanan' }
+];
+
+export function getDefaultCheckItemsForLocationType(typeId = 'umum') {
+  const matched = CLEANER_LOCATION_TYPES.find((t) => t.id === typeId);
+  const extras = matched?.extraChecks || [];
+  return [
+    ...DEFAULT_CLEANER_CHECK_ITEMS.map(({ id, label }) => ({ id, label })),
+    ...extras.map(({ id, label }) => ({ id, label }))
+  ];
+}
+
+export function buildTemplateCleanerLocations(unitId = 'unit') {
+  const slug = String(unitId || 'unit').trim().toLowerCase().replace(/[^a-z0-9-_]/g, '-') || 'unit';
+  if (slug === 'igd') {
+    return [
+      {
+        locationId: 'igd-triase',
+        name: 'Ruang Triase',
+        locationType: 'ruang_tindakan',
+        zoneGroup: 'Zona A',
+        order: 1,
+        active: true,
+        checkItems: getDefaultCheckItemsForLocationType('ruang_tindakan')
+      },
+      {
+        locationId: 'igd-resusitasi',
+        name: 'Ruang Resusitasi',
+        locationType: 'ruang_tindakan',
+        zoneGroup: 'Zona A',
+        order: 2,
+        active: true,
+        checkItems: getDefaultCheckItemsForLocationType('ruang_tindakan')
+      },
+      {
+        locationId: 'igd-observasi',
+        name: 'Ruang Observasi',
+        locationType: 'ruang_rawat',
+        zoneGroup: 'Zona A',
+        order: 3,
+        active: true,
+        checkItems: getDefaultCheckItemsForLocationType('ruang_rawat')
+      },
+      {
+        locationId: 'igd-koridor',
+        name: 'Koridor & Ruang Tunggu IGD',
+        locationType: 'koridor',
+        zoneGroup: 'Zona B',
+        order: 4,
+        active: true,
+        checkItems: getDefaultCheckItemsForLocationType('koridor')
+      },
+      {
+        locationId: 'igd-toilet-pasien',
+        name: 'Toilet Pasien / Pengunjung',
+        locationType: 'toilet',
+        zoneGroup: 'Zona B',
+        order: 5,
+        active: true,
+        checkItems: getDefaultCheckItemsForLocationType('toilet')
+      },
+      {
+        locationId: 'igd-toilet-petugas',
+        name: 'Toilet Petugas & Spoelhoek',
+        locationType: 'toilet',
+        zoneGroup: 'Zona B',
+        order: 6,
+        active: true,
+        checkItems: getDefaultCheckItemsForLocationType('toilet')
+      }
+    ];
+  }
+  return [
+    {
+      locationId: `${slug}-ruang-utama`,
+      name: 'Area Pelayanan Utama',
+      locationType: 'ruang_tindakan',
+      zoneGroup: 'Zona A',
+      order: 1,
+      active: true,
+      checkItems: getDefaultCheckItemsForLocationType('ruang_tindakan')
+    },
+    {
+      locationId: `${slug}-koridor`,
+      name: 'Koridor & Ruang Tunggu',
+      locationType: 'koridor',
+      zoneGroup: 'Zona A',
+      order: 2,
+      active: true,
+      checkItems: getDefaultCheckItemsForLocationType('koridor')
+    },
+    {
+      locationId: `${slug}-toilet-pasien`,
+      name: 'Toilet Pasien / Pengunjung',
+      locationType: 'toilet',
+      zoneGroup: 'Zona B',
+      order: 3,
+      active: true,
+      checkItems: getDefaultCheckItemsForLocationType('toilet')
+    },
+    {
+      locationId: `${slug}-toilet-petugas`,
+      name: 'Toilet Petugas',
+      locationType: 'toilet',
+      zoneGroup: 'Zona B',
+      order: 4,
+      active: true,
+      checkItems: getDefaultCheckItemsForLocationType('toilet')
+    }
+  ];
+}
+
 export const DEFAULT_INSTALLATIONS = [
   {
     installationId: 'inst-gawat-darurat',
@@ -117,7 +297,8 @@ export const DEFAULT_UNITS = [
       { id: 'c2', label: 'Troli emergensi & alat medis utama' },
       { id: 'c3', label: 'Gas medis (O2 sentral/tabung) & listrik' },
       { id: 'c4', label: 'Keamanan akses pintu, CCTV & APAR' }
-    ]
+    ],
+    cleanerLocations: buildTemplateCleanerLocations('igd')
   },
   {
     unitId: 'icu',

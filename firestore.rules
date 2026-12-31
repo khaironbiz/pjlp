@@ -165,7 +165,9 @@ service cloud.firestore {
     match /daily_activity_plans/{planId} {
       allow read: if (isActiveUser() && resource.data.uid == request.auth.uid)
         || hasRole(['admin', 'karu', 'manajemen', 'supervisor']);
-      allow create, update: if hasRole(['admin'])
+      allow create: if hasRole(['admin'])
+        || (isActiveUser() && request.resource.data.uid == request.auth.uid);
+      allow update: if hasRole(['admin', 'karu', 'supervisor'])
         || (isActiveUser() && request.resource.data.uid == request.auth.uid);
       allow delete: if hasRole(['admin'])
         || (isActiveUser() && resource.data.uid == request.auth.uid);
@@ -188,6 +190,37 @@ service cloud.firestore {
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['entityId', 'updatedAt']));
       allow delete: if hasRole(['admin'])
         || (isActiveUser() && resource.data.uploadedBy.uid == request.auth.uid);
+    }
+
+    match /cleaner_reports/{reportId} {
+      allow read: if (isActiveUser() && resource.data.cleaner.uid == request.auth.uid)
+        || hasRole(['admin', 'manajemen', 'supervisor', 'karu']);
+      allow create: if hasRole(['admin'])
+        || (hasRole(['cleaner'])
+            && request.resource.data.cleaner.uid == request.auth.uid
+            && request.resource.data.verification.locked == false);
+      allow update: if hasRole(['admin', 'supervisor', 'karu'])
+        || (hasRole(['cleaner'])
+            && resource.data.cleaner.uid == request.auth.uid
+            && resource.data.verification.locked == false
+            && request.resource.data.cleaner.uid == resource.data.cleaner.uid
+            && request.resource.data.verification.locked == false);
+      allow delete: if hasRole(['admin'])
+        || (hasRole(['cleaner'])
+            && resource.data.cleaner.uid == request.auth.uid
+            && resource.data.status == 'draft');
+    }
+
+    match /facility_issues/{issueId} {
+      allow read: if (isActiveUser() && resource.data.reportedBy.uid == request.auth.uid)
+        || hasRole(['admin', 'manajemen', 'supervisor', 'karu', 'cleaner']);
+      allow create: if hasRole(['admin'])
+        || (isActiveUser() && request.resource.data.reportedBy.uid == request.auth.uid);
+      allow update: if hasRole(['admin', 'supervisor', 'karu'])
+        || (isActiveUser()
+            && resource.data.reportedBy.uid == request.auth.uid
+            && resource.data.status == 'open');
+      allow delete: if hasRole(['admin']);
     }
   }
 }

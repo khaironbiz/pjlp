@@ -501,6 +501,7 @@ export async function recordAuditLog({ action, target, detail = '', ipAddress = 
         ...entry,
         createdAt: serverTimestamp()
       });
+      invalidateAuditLogsCache();
     } catch (err) {
       console.warn('Gagal mencatat audit log:', err);
     }
@@ -512,12 +513,54 @@ export async function recordAuditLog({ action, target, detail = '', ipAddress = 
     const list = raw ? JSON.parse(raw) : [];
     list.unshift({ id: `log_${Date.now()}`, ...entry });
     localStorage.setItem(LOCAL_AUDIT_KEY, JSON.stringify(list.slice(0, 200)));
+    invalidateAuditLogsCache();
   } catch {
     // Abaikan
   }
 }
 
-export async function getAuditLogs(maxItems = 80) {
+const SETTINGS_CACHE_TTL_MS = 5 * 60 * 1000; // 5 menit
+const AUDIT_CACHE_TTL_MS = 60 * 1000; // 1 menit
+const settingsCache = new Map();
+
+function getCachedSetting(key) {
+  const entry = settingsCache.get(key);
+  if (!entry) return undefined;
+  if (Date.now() - entry.at >= SETTINGS_CACHE_TTL_MS) {
+    settingsCache.delete(key);
+    return undefined;
+  }
+  return entry.data;
+}
+
+function setCachedSetting(key, data) {
+  settingsCache.set(key, { data, at: Date.now() });
+}
+
+function invalidateSettingCache(key) {
+  settingsCache.delete(key);
+}
+
+let cachedAuditLogs = null;
+let cachedAuditLogsLimit = 0;
+let cachedAuditLogsAt = 0;
+
+export function invalidateAuditLogsCache() {
+  cachedAuditLogs = null;
+  cachedAuditLogsLimit = 0;
+  cachedAuditLogsAt = 0;
+}
+
+export async function getAuditLogs(maxItems = 50, { forceRefresh = false } = {}) {
+  const now = Date.now();
+  if (
+    !forceRefresh &&
+    cachedAuditLogs &&
+    cachedAuditLogsLimit >= maxItems &&
+    now - cachedAuditLogsAt < AUDIT_CACHE_TTL_MS
+  ) {
+    return cachedAuditLogs.slice(0, maxItems);
+  }
   if (isFirebaseConfigured && db) {
     const q = query(
       collection(db, 'audit_logs'),
@@ -525,12 +568,20 @@ export async function getAuditLogs(maxItems = 80) {
       limit(maxItems)
     );
     const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    cachedAuditLogs = list;
+    cachedAuditLogsLimit = maxItems;
+    cachedAuditLogsAt = now;
+    return list;
   }
   try {
     const raw = localStorage.getItem(LOCAL_AUDIT_KEY);
     const list = raw ? JSON.parse(raw) : [];
-    return list.slice(0, maxItems);
+    const sliced = list.slice(0, maxItems);
+    cachedAuditLogs = sliced;
+    cachedAuditLogsLimit = maxItems;
+    cachedAuditLogsAt = now;
+    return sliced;
   } catch {
     return [];
   }
@@ -572,6 +623,7 @@ export async function recordBackupRestoreHistory(
         },
         { merge: true }
       );
+      setCachedSetting('backup_history', updated);
     } catch (err) {
       console.warn('Gagal menyimpan riwayat backup/restore:', err);
     }
@@ -583,13 +635,21 @@ export async function recordBackupRestoreHistory(
     const list = raw ? JSON.parse(raw) : [];
     const updated = [entry, ...(Array.isArray(list) ? list : [])].slice(0, 200);
     localStorage.setItem(LOCAL_BACKUP_HISTORY_KEY, JSON.stringify(updated));
+    setCachedSetting('backup_history', updated);
   } catch {
     // Abaikan
   }
   return entry;
 }
 
-export async function getBackupRestoreHistory(maxItems = 100) {
+export async function getBackupRestoreHistory(maxItems = 100, { forceRefresh = false } = {}) {
+  if (!forceRefresh) {
+    const cached = getCachedSetting('backup_history');
+    if (Array.isArray(cached)) {
+      return cached.slice(0, maxItems);
+    }
+  }
+
   let storedItems = [];
 
   if (isFirebaseConfigured && db) {
@@ -611,57 +671,55 @@ export async function getBackupRestoreHistory(maxItems = 100) {
     }
   }
 
-  // Sertakan juga catatan backup/restore lama dari audit_logs agar riwayat sebelumnya tetap terlihat
-  let legacyItems = [];
-  try {
-    const logs = await getAuditLogs(200);
-    legacyItems = logs
-      .filter((l) => ['BACKUP_JSON', 'BACKUP_CSV', 'RESTORE_JSON'].includes(l.action))
-      .map((l) => ({
-        id: `legacy_${l.id || l.timestamp}`,
-        type: l.action === 'RESTORE_JSON' ? 'restore' : 'backup',
-        format: l.action === 'BACKUP_CSV' ? 'CSV' : 'JSON',
-        target: l.target || '-',
-        detail: l.detail || '',
-        actorUid: l.actorUid || '',
-        actorName: l.actorName || '-',
-        actorRole: l.actorRole || '-',
-        ipAddress: l.ipAddress || '-',
-        timestamp: l.timestamp || ''
-      }));
-  } catch {
-    legacyItems = [];
+  // Hemat read: hanya baca 1 dokumen app_settings/backup_history.
+  // Fallback ke audit_logs(50) HANYA jika backup_history masih kosong sama sekali.
+  if (storedItems.length === 0) {
+    try {
+      const logs = await getAuditLogs(50);
+      storedItems = logs
+        .filter((l) => ['BACKUP_JSON', 'BACKUP_CSV', 'RESTORE_JSON'].includes(l.action))
+        .map((l) => ({
+          id: `legacy_${l.id || l.timestamp}`,
+          type: l.action === 'RESTORE_JSON' ? 'restore' : 'backup',
+          format: l.action === 'BACKUP_CSV' ? 'CSV' : 'JSON',
+          target: l.target || '-',
+          detail: l.detail || '',
+          actorUid: l.actorUid || '',
+          actorName: l.actorName || '-',
+          actorRole: l.actorRole || '-',
+          ipAddress: l.ipAddress || '-',
+          timestamp: l.timestamp || ''
+        }));
+    } catch {
+      storedItems = [];
+    }
   }
 
-  const merged = [...storedItems];
-  for (const leg of legacyItems) {
-    const legSec = String(leg.timestamp || '').slice(0, 16);
-    const isDup = merged.some(
-      (item) =>
-        item.type === leg.type &&
-        item.actorName === leg.actorName &&
-        String(item.timestamp || '').slice(0, 16) === legSec
-    );
-    if (!isDup) merged.push(leg);
-  }
-
-  merged.sort((a, b) => String(b.timestamp || '').localeCompare(String(a.timestamp || '')));
-  return merged.slice(0, maxItems);
+  storedItems.sort((a, b) => String(b.timestamp || '').localeCompare(String(a.timestamp || '')));
+  setCachedSetting('backup_history', storedItems);
+  return storedItems.slice(0, maxItems);
 }
 
-export async function getInstitutionProfile() {
+export async function getInstitutionProfile({ forceRefresh = false } = {}) {
+  if (!forceRefresh) {
+    const cached = getCachedSetting('institution_profile');
+    if (cached) return cached;
+  }
   if (isFirebaseConfigured && db) {
     try {
       const snap = await getDoc(doc(db, 'app_settings', 'institution_profile'));
-      if (!snap.exists()) return { ...DEFAULT_INSTITUTION_PROFILE };
-      return { ...DEFAULT_INSTITUTION_PROFILE, ...snap.data() };
+      const val = snap.exists() ? { ...DEFAULT_INSTITUTION_PROFILE, ...snap.data() } : { ...DEFAULT_INSTITUTION_PROFILE };
+      setCachedSetting('institution_profile', val);
+      return val;
     } catch {
       return { ...DEFAULT_INSTITUTION_PROFILE };
     }
   }
   try {
     const raw = localStorage.getItem(LOCAL_INSTITUTION_PROFILE_KEY);
-    return raw ? { ...DEFAULT_INSTITUTION_PROFILE, ...JSON.parse(raw) } : { ...DEFAULT_INSTITUTION_PROFILE };
+    const val = raw ? { ...DEFAULT_INSTITUTION_PROFILE, ...JSON.parse(raw) } : { ...DEFAULT_INSTITUTION_PROFILE };
+    setCachedSetting('institution_profile', val);
+    return val;
   } catch {
     return { ...DEFAULT_INSTITUTION_PROFILE };
   }
@@ -687,10 +745,12 @@ export async function saveInstitutionProfile(profile, currentUser) {
       { ...payload, serverUpdatedAt: serverTimestamp() },
       { merge: true }
     );
+    setCachedSetting('institution_profile', payload);
     return payload;
   }
 
   localStorage.setItem(LOCAL_INSTITUTION_PROFILE_KEY, JSON.stringify(payload));
+  setCachedSetting('institution_profile', payload);
   return payload;
 }
 
@@ -719,12 +779,17 @@ function normalizeHolidaysList(raw) {
   return Array.from(byDate.values()).sort((a, b) => a.date.localeCompare(b.date));
 }
 
-export async function getHolidays() {
+export async function getHolidays({ forceRefresh = false } = {}) {
+  if (!forceRefresh) {
+    const cached = getCachedSetting('holidays');
+    if (Array.isArray(cached)) return cached;
+  }
   if (isFirebaseConfigured && db) {
     try {
       const snap = await getDoc(doc(db, 'app_settings', 'holidays'));
-      if (!snap.exists()) return [];
-      return normalizeHolidaysList(snap.data()?.items);
+      const val = snap.exists() ? normalizeHolidaysList(snap.data()?.items) : [];
+      setCachedSetting('holidays', val);
+      return val;
     } catch {
       return [];
     }
@@ -732,7 +797,9 @@ export async function getHolidays() {
   try {
     const raw = localStorage.getItem(LOCAL_HOLIDAYS_KEY);
     const parsed = raw ? JSON.parse(raw) : [];
-    return normalizeHolidaysList(Array.isArray(parsed) ? parsed : parsed?.items);
+    const val = normalizeHolidaysList(Array.isArray(parsed) ? parsed : parsed?.items);
+    setCachedSetting('holidays', val);
+    return val;
   } catch {
     return [];
   }
@@ -751,9 +818,11 @@ export async function saveHolidays(items, currentUser) {
       { ...payload, serverUpdatedAt: serverTimestamp() },
       { merge: true }
     );
+    setCachedSetting('holidays', normalized);
     return normalized;
   }
   localStorage.setItem(LOCAL_HOLIDAYS_KEY, JSON.stringify(payload));
+  setCachedSetting('holidays', normalized);
   return normalized;
 }
 
@@ -761,18 +830,24 @@ export async function getExtraBackupCollections() {
   const result = {
     role_tasks: [],
     daily_activity_plans: [],
-    registration_tokens: []
+    registration_tokens: [],
+    cleaner_reports: [],
+    facility_issues: []
   };
 
   if (isFirebaseConfigured && db) {
-    const [rtSnap, dapSnap, tokSnap] = await Promise.all([
+    const [rtSnap, dapSnap, tokSnap, crSnap, fiSnap] = await Promise.all([
       getDocs(collection(db, 'role_tasks')).catch(() => null),
       getDocs(collection(db, 'daily_activity_plans')).catch(() => null),
-      getDocs(collection(db, 'registration_tokens')).catch(() => null)
+      getDocs(collection(db, 'registration_tokens')).catch(() => null),
+      getDocs(collection(db, 'cleaner_reports')).catch(() => null),
+      getDocs(collection(db, 'facility_issues')).catch(() => null)
     ]);
     if (rtSnap) result.role_tasks = rtSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
     if (dapSnap) result.daily_activity_plans = dapSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
     if (tokSnap) result.registration_tokens = tokSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    if (crSnap) result.cleaner_reports = crSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    if (fiSnap) result.facility_issues = fiSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
     return result;
   }
 
@@ -784,7 +859,7 @@ export async function getExtraBackupCollections() {
     result.role_tasks = [];
   }
   try {
-    const rawPlans = localStorage.getItem('pjlp_local_daily_activity_plans_v1');
+    const rawPlans = localStorage.getItem('pjlp_local_daily_plans_v1');
     const parsedPlans = rawPlans ? JSON.parse(rawPlans) : {};
     result.daily_activity_plans = Object.entries(parsedPlans || {}).map(([id, val]) => ({ id, ...(val || {}) }));
   } catch {
@@ -796,6 +871,20 @@ export async function getExtraBackupCollections() {
     result.registration_tokens = Array.isArray(parsedToks) ? parsedToks : [];
   } catch {
     result.registration_tokens = [];
+  }
+  try {
+    const rawCr = localStorage.getItem('pjlp_local_cleaner_reports_v1');
+    const parsedCr = rawCr ? JSON.parse(rawCr) : {};
+    result.cleaner_reports = Object.entries(parsedCr || {}).map(([id, val]) => ({ id, ...(val || {}) }));
+  } catch {
+    result.cleaner_reports = [];
+  }
+  try {
+    const rawFi = localStorage.getItem('pjlp_local_facility_issues_v1');
+    const parsedFi = rawFi ? JSON.parse(rawFi) : {};
+    result.facility_issues = Object.entries(parsedFi || {}).map(([id, val]) => ({ id, ...(val || {}) }));
+  } catch {
+    result.facility_issues = [];
   }
   return result;
 }
@@ -933,6 +1022,68 @@ export async function restoreSystemBackup(payload, currentUser, helpers = {}) {
         if (!docId) continue;
         map[docId] = plan;
         summary.dailyPlans += 1;
+      }
+      localStorage.setItem(key, JSON.stringify(map));
+    }
+  }
+
+  if (Array.isArray(payload.cleaner_reports) && payload.cleaner_reports.length > 0) {
+    if (isFirebaseConfigured && db) {
+      for (const cr of payload.cleaner_reports) {
+        const docId = cr?.id || cr?.reportId;
+        if (!docId) continue;
+        const { id: _id, serverUpdatedAt: _su, ...clean } = cr;
+        await setDoc(
+          doc(db, 'cleaner_reports', docId),
+          { ...clean, serverUpdatedAt: serverTimestamp() },
+          { merge: true }
+        );
+        summary.cleanerReports = (summary.cleanerReports || 0) + 1;
+      }
+    } else {
+      const key = 'pjlp_local_cleaner_reports_v1';
+      let map = {};
+      try {
+        map = JSON.parse(localStorage.getItem(key) || '{}') || {};
+      } catch {
+        map = {};
+      }
+      for (const cr of payload.cleaner_reports) {
+        const docId = cr?.id || cr?.reportId;
+        if (!docId) continue;
+        map[docId] = cr;
+        summary.cleanerReports = (summary.cleanerReports || 0) + 1;
+      }
+      localStorage.setItem(key, JSON.stringify(map));
+    }
+  }
+
+  if (Array.isArray(payload.facility_issues) && payload.facility_issues.length > 0) {
+    if (isFirebaseConfigured && db) {
+      for (const fi of payload.facility_issues) {
+        const docId = fi?.id || fi?.issueId;
+        if (!docId) continue;
+        const { id: _id, serverUpdatedAt: _su, serverCreatedAt: _sc, ...clean } = fi;
+        await setDoc(
+          doc(db, 'facility_issues', docId),
+          { ...clean, serverUpdatedAt: serverTimestamp() },
+          { merge: true }
+        );
+        summary.facilityIssues = (summary.facilityIssues || 0) + 1;
+      }
+    } else {
+      const key = 'pjlp_local_facility_issues_v1';
+      let map = {};
+      try {
+        map = JSON.parse(localStorage.getItem(key) || '{}') || {};
+      } catch {
+        map = {};
+      }
+      for (const fi of payload.facility_issues) {
+        const docId = fi?.id || fi?.issueId;
+        if (!docId) continue;
+        map[docId] = fi;
+        summary.facilityIssues = (summary.facilityIssues || 0) + 1;
       }
       localStorage.setItem(key, JSON.stringify(map));
     }

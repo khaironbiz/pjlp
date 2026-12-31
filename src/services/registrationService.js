@@ -13,7 +13,7 @@ import {
   updateDoc
 } from 'firebase/firestore';
 import { auth, db, isFirebaseConfigured } from '../firebase.js';
-import { setRegistrationInProgress } from './authService.js';
+import { invalidateUsersCache, setRegistrationInProgress } from './authService.js';
 import { getCachedRolesList, getRoleConfig } from './roleService.js';
 
 const LOCAL_TOKENS_KEY = 'pjlp_local_reg_tokens_v1';
@@ -445,6 +445,7 @@ export async function approveGuestRegistration(
       { ...patch, serverUpdatedAt: serverTimestamp() },
       { merge: true }
     );
+    invalidateUsersCache();
     return { ...targetUser, ...patch };
   }
 
@@ -453,6 +454,7 @@ export async function approveGuestRegistration(
   if (idx < 0) throw new Error('Pengguna tidak ditemukan.');
   users[idx] = { ...users[idx], ...patch };
   writeLocalUsersRaw(users);
+  invalidateUsersCache();
   return users[idx];
 }
 
@@ -477,6 +479,7 @@ export async function rejectGuestRegistration(targetUser, reason = '', currentUs
       { ...patch, serverUpdatedAt: serverTimestamp() },
       { merge: true }
     );
+    invalidateUsersCache();
     return { ...targetUser, ...patch };
   }
 
@@ -485,5 +488,6 @@ export async function rejectGuestRegistration(targetUser, reason = '', currentUs
   if (idx < 0) throw new Error('Pengguna tidak ditemukan.');
   users[idx] = { ...users[idx], ...patch };
   writeLocalUsersRaw(users);
+  invalidateUsersCache();
   return users[idx];
 }

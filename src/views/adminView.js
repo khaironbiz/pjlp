@@ -1,5 +1,10 @@
 import Swal from 'sweetalert2';
-import { DEFAULT_SDM_CATEGORIES } from '../data/defaultUnits.js';
+import {
+  CLEANER_LOCATION_TYPES,
+  DEFAULT_SDM_CATEGORIES,
+  buildTemplateCleanerLocations,
+  getDefaultCheckItemsForLocationType
+} from '../data/defaultUnits.js';
 import { isFirebaseConfigured } from '../firebase.js';
 import {
   DEFAULT_ROLE_SHIFT_LIST,
@@ -29,12 +34,14 @@ import {
   changeCurrentPassword,
   deleteUserProfile,
   getAvailableRoleIds,
+  invalidateUsersCache,
   isGuestUser,
   listUsers,
   normalizeUserRoles,
   saveUserProfile,
   sendUserPasswordReset
 } from '../services/authService.js';
+import { computePlanMetrics, queryDailyActivityPlans } from '../services/activityService.js';
 import { getUserDocuments } from '../services/userDocumentService.js';
 import { renderTokenManagementSection } from './tokenManagementView.js';
 import { renderRoleTaskAdminSection } from './roleTaskAdminView.js';
@@ -53,6 +60,8 @@ import {
 } from '../services/roleService.js';
 import {
   queryShiftReports,
+  queryShiftReportsByDate,
+  saveUnitCleanerLocations,
   saveUnitConfig,
   seedDefaultUnitsToFirestore,
   toggleUnitActive
@@ -135,6 +144,9 @@ export function renderAdminView(container, state, callbacks, section = 'admin_ro
   state.adminSubTab = activeSubTab;
   let editingInstallation = null;
   let editingUnit = null;
+  let mappingCleanerUnitId = null;
+  let mappingCleanerDraft = [];
+  let editingCleanerLocIdx = -1;
   let editingUser = null;
   let editingRole = null;
   let usersList = [];
@@ -228,20 +240,28 @@ export function renderAdminView(container, state, callbacks, section = 'admin_ro
     const todayISO = getTodayISO();
     const [yStr, mStr] = todayISO.split('-');
 
-    const [allUsers, monthReports, todayRoster, backupHist, holidays] = await Promise.all([
+    const [allUsers, todayReports, todayRoster, backupHist, holidays, todayPjlpPlans] = await Promise.all([
       listUsers().catch(() => []),
-      queryShiftReports({ unitId: 'ALL', year: Number(yStr), month: Number(mStr) }, currentUser).catch(() => []),
+      queryShiftReportsByDate(todayISO, currentUser).catch(() => []),
       getRosterByDate(todayISO).catch(() => null),
       getBackupRestoreHistory(20).catch(() => []),
-      getHolidays().catch(() => state.holidays || [])
+      getHolidays().catch(() => state.holidays || []),
+      queryDailyActivityPlans({ date: todayISO }).catch(() => [])
     ]);
+
+    const pjlpSubmittedToday = todayPjlpPlans.filter((p) => p.status === 'submitted' || p.status === 'approved').length;
+    const pjlpPendingVerify = todayPjlpPlans.filter((p) => p.status === 'submitted').length;
+    const pjlpRoleCounts = ROSTER_ROLES.filter((r) => r.roleId !== 'supervisor').map((r) => {
+      const list = todayPjlpPlans.filter((p) => p.roleId === r.roleId);
+      const done = list.filter((p) => p.status === 'submitted' || p.status === 'approved').length;
+      return { roleId: r.roleId, label: r.label, total: list.length, done };
+    });
 
     const pendingGuests = allUsers.filter((u) => !u.isInvite && isGuestUser(u) && u.approvalStatus !== 'rejected');
     const activeUsersCount = allUsers.filter((u) => !u.isInvite && !isGuestUser(u) && u.active !== false).length;
     updatePendingBadge(pendingGuests.length);
 
     const activeUnits = (state.units || []).filter((u) => u.active !== false);
-    const todayReports = monthReports.filter((r) => r.date === todayISO);
     const uniqueReportKeys = new Set(todayReports.map((r) => `${r.unitId}_${r.shiftCode}`));
     const expectedShifts = activeUnits.length * 3;
     const compliancePct = expectedShifts > 0 ? Math.round((uniqueReportKeys.size / expectedShifts) * 100) : 0;
@@ -342,6 +362,36 @@ export function renderAdminView(container, state, callbacks, section = 'admin_ro
           </button>
         </div>
 
+        <div class="card p-4 space-y-3">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-2">
+            <div>
+              <h3 class="text-sm font-bold text-slate-800">Laporan Kegiatan PJLP Hari Ini (per Role)</h3>
+              <p class="text-xs text-slate-500">
+                Total tercatat: <strong>${todayPjlpPlans.length}</strong> • Terkirim/Disetujui: <strong class="text-emerald-700">${pjlpSubmittedToday}</strong>
+                ${pjlpPendingVerify > 0 ? ` • <strong class="text-sky-700">${pjlpPendingVerify} menunggu verifikasi</strong>` : ''}
+              </p>
+            </div>
+            <button type="button" data-dash-nav="history" data-dash-sub="pjlp_activities" class="dash-kpi-card btn-secondary touch-manipulation w-full sm:w-auto py-2 sm:py-1.5 text-xs shrink-0">
+              Buka Rekap Kegiatan PJLP →
+            </button>
+          </div>
+          <div class="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
+            ${pjlpRoleCounts
+              .map(
+                (rc) => `
+              <div class="rounded-xl border border-slate-200 bg-slate-50/60 p-2.5">
+                <div class="text-[11px] font-semibold text-slate-600 truncate">${escapeHtml(rc.label)}</div>
+                <div class="mt-1 flex items-baseline gap-1">
+                  <span class="text-base font-extrabold text-teal-700">${rc.done}</span>
+                  <span class="text-[11px] text-slate-500">/ ${rc.total} lapor</span>
+                </div>
+              </div>
+            `
+              )
+              .join('')}
+          </div>
+        </div>
+
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
           <div class="card p-4 lg:col-span-7 space-y-3">
             <h3 class="text-sm font-bold text-slate-800 border-b border-slate-100 pb-2">Ringkasan Sistem & Akses Cepat</h3>
@@ -415,15 +465,14 @@ export function renderAdminView(container, state, callbacks, section = 'admin_ro
   // ==================== 1. MONITORING HARIAN ====================
   async function renderMonitoringSection(host) {
     host.innerHTML = `<div class="card p-6 text-center text-sm text-slate-500">Memuat matriks kepatuhan laporan harian...</div>`;
-    const [yStr, mStr] = monitorDate.split('-');
     let dayReports = [];
     let dayRoster = null;
     try {
-      const [monthReports, rosterDoc] = await Promise.all([
-        queryShiftReports({ unitId: 'ALL', year: Number(yStr), month: Number(mStr) }, currentUser),
+      const [reportsForDate, rosterDoc] = await Promise.all([
+        queryShiftReportsByDate(monitorDate, currentUser),
         getRosterByDate(monitorDate)
       ]);
-      dayReports = monthReports.filter((r) => r.date === monitorDate);
+      dayReports = reportsForDate;
       dayRoster = rosterDoc;
     } catch (err) {
       host.innerHTML = `<div class="card p-6 text-sm text-rose-700">${escapeHtml(err?.message || 'Gagal memuat data monitoring.')}</div>`;
@@ -660,7 +709,169 @@ export function renderAdminView(container, state, callbacks, section = 'admin_ro
       return true;
     });
 
+    const mappingUnit = mappingCleanerUnitId
+      ? state.units.find((u) => u.unitId === mappingCleanerUnitId) || null
+      : null;
+
+    const editingLocObj =
+      editingCleanerLocIdx >= 0 && mappingCleanerDraft[editingCleanerLocIdx]
+        ? mappingCleanerDraft[editingCleanerLocIdx]
+        : null;
+
+    const cleanerMappingPanelHtml = mappingUnit
+      ? `
+        <div class="card p-4 border-2 border-teal-500 bg-teal-50/20 space-y-4">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-teal-200 pb-2.5">
+            <div>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="badge-green text-[11px]">Mapping Area Cleaner</span>
+                <span class="text-xs font-mono text-slate-500">${escapeHtml(mappingUnit.unitId)}</span>
+              </div>
+              <h3 class="text-base font-bold text-slate-800 mt-1">
+                Zona / Sub-Ruangan Cleaner — ${escapeHtml(mappingUnit.name)}
+              </h3>
+              <p class="text-xs text-slate-600 mt-0.5">
+                Atur daftar sub-ruangan (location) beserta parameter checklist kebersihan agar petugas Cleaner langsung mengenali area tugasnya.
+              </p>
+            </div>
+            <div class="flex flex-col sm:flex-row gap-2 shrink-0">
+              <button type="button" id="btn-fill-cleaner-loc-template" class="btn-secondary touch-manipulation w-full sm:w-auto py-2.5 sm:py-1.5 text-xs">
+                Isi Template Standar
+              </button>
+              <button type="button" id="btn-close-cleaner-loc" class="btn-secondary touch-manipulation w-full sm:w-auto py-2.5 sm:py-1.5 text-xs">
+                Tutup Mapping
+              </button>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <form id="cleaner-loc-form" class="lg:col-span-5 bg-white rounded-xl border border-slate-200 p-3.5 space-y-3 h-fit">
+              <div class="flex items-center justify-between">
+                <h4 class="text-xs font-bold uppercase tracking-wide text-slate-700">
+                  ${editingLocObj ? `Edit Lokasi: ${escapeHtml(editingLocObj.name)}` : 'Tambah Sub-Ruangan (Location)'}
+                </h4>
+                ${
+                  editingLocObj
+                    ? `<button type="button" id="btn-cancel-edit-loc" class="text-xs text-slate-500 hover:text-slate-800">Batal</button>`
+                    : ''
+                }
+              </div>
+              <div>
+                <label class="label-field">Nama Sub-Ruangan / Location</label>
+                <input
+                  id="cloc-name"
+                  type="text"
+                  required
+                  class="input-field"
+                  placeholder="Contoh: Ruang Triase, Toilet Pasien, Koridor IGD"
+                  value="${escapeHtml(editingLocObj?.name || '')}"
+                />
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label class="label-field">Tipe Lokasi</label>
+                  <select id="cloc-type" class="input-field">
+                    ${CLEANER_LOCATION_TYPES.map(
+                      (t) =>
+                        `<option value="${escapeHtml(t.id)}" ${(editingLocObj?.locationType || 'ruang_tindakan') === t.id ? 'selected' : ''}>${escapeHtml(t.label)}</option>`
+                    ).join('')}
+                  </select>
+                </div>
+                <div>
+                  <label class="label-field">Kelompok Zona (Opsional)</label>
+                  <input
+                    id="cloc-zone"
+                    type="text"
+                    class="input-field"
+                    placeholder="Contoh: Zona A / Zona B"
+                    value="${escapeHtml(editingLocObj?.zoneGroup || '')}"
+                  />
+                </div>
+              </div>
+              <div>
+                <div class="flex items-center justify-between gap-2 mb-1">
+                  <label class="label-field mb-0">Parameter Checklist (1 item per baris)</label>
+                  <button type="button" id="btn-reset-cloc-checks" class="text-[11px] text-teal-700 hover:underline font-medium">
+                    Reset sesuai Tipe
+                  </button>
+                </div>
+                <textarea
+                  id="cloc-checks"
+                  rows="5"
+                  class="input-field text-base sm:text-xs"
+                  placeholder="Kondisi Lantai&#10;Kondisi Dinding&#10;Kondisi Langit-langit&#10;Aroma / Bau"
+                >${escapeHtml(
+                  (
+                    editingLocObj?.checkItems ||
+                    getDefaultCheckItemsForLocationType(editingLocObj?.locationType || 'ruang_tindakan')
+                  )
+                    .map((c) => c.label)
+                    .join('\n')
+                )}</textarea>
+                <p class="text-[11px] text-slate-400 mt-0.5">
+                  Standar wajib: Kondisi Lantai, Kondisi Dinding, Kondisi Langit-langit, Aroma / Bau.
+                </p>
+              </div>
+              <button type="submit" class="btn-primary touch-manipulation w-full py-2.5 text-sm">
+                ${editingLocObj ? 'Perbarui Lokasi di Daftar' : '+ Tambah Lokasi ke Daftar'}
+              </button>
+            </form>
+
+            <div class="lg:col-span-7 bg-white rounded-xl border border-slate-200 p-3.5 space-y-3">
+              <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-2">
+                <h4 class="text-xs font-bold uppercase tracking-wide text-slate-700">
+                  Daftar Sub-Ruangan (${mappingCleanerDraft.length} Lokasi)
+                </h4>
+                <button type="button" id="btn-save-cleaner-locs" class="btn-primary touch-manipulation w-full sm:w-auto py-2.5 sm:py-1.5 text-xs">
+                  Simpan Mapping ke Database
+                </button>
+              </div>
+              ${
+                mappingCleanerDraft.length === 0
+                  ? `<div class="py-8 text-center text-xs text-slate-500">
+                      Belum ada sub-ruangan yang di-mapping untuk <strong>${escapeHtml(mappingUnit.name)}</strong>.<br/>
+                      Klik <strong>Isi Template Standar</strong> atau tambah manual di formulir samping.
+                    </div>`
+                  : `<div class="divide-y divide-slate-100">
+                      ${mappingCleanerDraft
+                        .map((loc, idx) => {
+                          const typeMeta = CLEANER_LOCATION_TYPES.find((t) => t.id === loc.locationType);
+                          return `
+                            <div class="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                              <div class="min-w-0">
+                                <div class="text-sm font-semibold text-slate-800 flex flex-wrap items-center gap-1.5">
+                                  <span class="text-xs font-mono text-slate-400">${idx + 1}.</span>
+                                  <span>${escapeHtml(loc.name)}</span>
+                                  ${loc.zoneGroup ? `<span class="badge-slate text-[10px]">${escapeHtml(loc.zoneGroup)}</span>` : ''}
+                                  <span class="${loc.active !== false ? 'badge-green' : 'badge-slate'} text-[10px]">${loc.active !== false ? 'Aktif' : 'Nonaktif'}</span>
+                                </div>
+                                <div class="text-[11px] text-slate-500 mt-0.5">
+                                  ${escapeHtml(typeMeta?.label || loc.locationType || 'Umum')} •
+                                  ${(loc.checkItems || []).length} parameter: ${escapeHtml((loc.checkItems || []).map((c) => c.label).join(', '))}
+                                </div>
+                              </div>
+                              <div class="flex flex-wrap items-center gap-1 shrink-0">
+                                <button type="button" class="btn-secondary touch-manipulation text-xs px-2 py-1.5 cloc-move-up" data-idx="${idx}" ${idx === 0 ? 'disabled' : ''} title="Naik">↑</button>
+                                <button type="button" class="btn-secondary touch-manipulation text-xs px-2 py-1.5 cloc-move-down" data-idx="${idx}" ${idx === mappingCleanerDraft.length - 1 ? 'disabled' : ''} title="Turun">↓</button>
+                                <button type="button" class="btn-secondary touch-manipulation text-xs px-2.5 py-1.5 cloc-edit-btn" data-idx="${idx}">Edit</button>
+                                <button type="button" class="btn-secondary touch-manipulation text-xs px-2.5 py-1.5 cloc-toggle-btn" data-idx="${idx}">${loc.active !== false ? 'Nonaktif' : 'Aktifkan'}</button>
+                                <button type="button" class="btn-secondary touch-manipulation text-xs px-2.5 py-1.5 text-rose-700 cloc-del-btn" data-idx="${idx}">Hapus</button>
+                              </div>
+                            </div>
+                          `;
+                        })
+                        .join('')}
+                    </div>`
+              }
+            </div>
+          </div>
+        </div>
+      `
+      : '';
+
     host.innerHTML = `
+      <div class="space-y-4">
+      ${cleanerMappingPanelHtml}
       <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
         <div class="card p-4 lg:col-span-5 space-y-3 h-fit">
           <div class="flex items-center justify-between border-b border-slate-100 pb-2">
@@ -901,7 +1112,169 @@ export function renderAdminView(container, state, callbacks, section = 'admin_ro
       return u.installationId === unitInstallationFilter;
     });
 
+    const mappingUnit = mappingCleanerUnitId
+      ? state.units.find((u) => u.unitId === mappingCleanerUnitId) || null
+      : null;
+
+    const editingLocObj =
+      editingCleanerLocIdx >= 0 && mappingCleanerDraft[editingCleanerLocIdx]
+        ? mappingCleanerDraft[editingCleanerLocIdx]
+        : null;
+
+    const cleanerMappingPanelHtml = mappingUnit
+      ? `
+        <div class="card p-4 border-2 border-teal-500 bg-teal-50/20 space-y-4">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-teal-200 pb-2.5">
+            <div>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="badge-green text-[11px]">Mapping Area Cleaner</span>
+                <span class="text-xs font-mono text-slate-500">${escapeHtml(mappingUnit.unitId)}</span>
+              </div>
+              <h3 class="text-base font-bold text-slate-800 mt-1">
+                Zona / Sub-Ruangan Cleaner — ${escapeHtml(mappingUnit.name)}
+              </h3>
+              <p class="text-xs text-slate-600 mt-0.5">
+                Atur daftar sub-ruangan (location) beserta parameter checklist kebersihan agar petugas Cleaner langsung mengenali area tugasnya.
+              </p>
+            </div>
+            <div class="flex flex-col sm:flex-row gap-2 shrink-0">
+              <button type="button" id="btn-fill-cleaner-loc-template" class="btn-secondary touch-manipulation w-full sm:w-auto py-2.5 sm:py-1.5 text-xs">
+                Isi Template Standar
+              </button>
+              <button type="button" id="btn-close-cleaner-loc" class="btn-secondary touch-manipulation w-full sm:w-auto py-2.5 sm:py-1.5 text-xs">
+                Tutup Mapping
+              </button>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <form id="cleaner-loc-form" class="lg:col-span-5 bg-white rounded-xl border border-slate-200 p-3.5 space-y-3 h-fit">
+              <div class="flex items-center justify-between">
+                <h4 class="text-xs font-bold uppercase tracking-wide text-slate-700">
+                  ${editingLocObj ? `Edit Lokasi: ${escapeHtml(editingLocObj.name)}` : 'Tambah Sub-Ruangan (Location)'}
+                </h4>
+                ${
+                  editingLocObj
+                    ? `<button type="button" id="btn-cancel-edit-loc" class="text-xs text-slate-500 hover:text-slate-800">Batal</button>`
+                    : ''
+                }
+              </div>
+              <div>
+                <label class="label-field">Nama Sub-Ruangan / Location</label>
+                <input
+                  id="cloc-name"
+                  type="text"
+                  required
+                  class="input-field"
+                  placeholder="Contoh: Ruang Triase, Toilet Pasien, Koridor IGD"
+                  value="${escapeHtml(editingLocObj?.name || '')}"
+                />
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label class="label-field">Tipe Lokasi</label>
+                  <select id="cloc-type" class="input-field">
+                    ${CLEANER_LOCATION_TYPES.map(
+                      (t) =>
+                        `<option value="${escapeHtml(t.id)}" ${(editingLocObj?.locationType || 'ruang_tindakan') === t.id ? 'selected' : ''}>${escapeHtml(t.label)}</option>`
+                    ).join('')}
+                  </select>
+                </div>
+                <div>
+                  <label class="label-field">Kelompok Zona (Opsional)</label>
+                  <input
+                    id="cloc-zone"
+                    type="text"
+                    class="input-field"
+                    placeholder="Contoh: Zona A / Zona B"
+                    value="${escapeHtml(editingLocObj?.zoneGroup || '')}"
+                  />
+                </div>
+              </div>
+              <div>
+                <div class="flex items-center justify-between gap-2 mb-1">
+                  <label class="label-field mb-0">Parameter Checklist (1 item per baris)</label>
+                  <button type="button" id="btn-reset-cloc-checks" class="text-[11px] text-teal-700 hover:underline font-medium">
+                    Reset sesuai Tipe
+                  </button>
+                </div>
+                <textarea
+                  id="cloc-checks"
+                  rows="5"
+                  class="input-field text-base sm:text-xs"
+                  placeholder="Kondisi Lantai&#10;Kondisi Dinding&#10;Kondisi Langit-langit&#10;Aroma / Bau"
+                >${escapeHtml(
+                  (
+                    editingLocObj?.checkItems ||
+                    getDefaultCheckItemsForLocationType(editingLocObj?.locationType || 'ruang_tindakan')
+                  )
+                    .map((c) => c.label)
+                    .join('\n')
+                )}</textarea>
+                <p class="text-[11px] text-slate-400 mt-0.5">
+                  Standar wajib: Kondisi Lantai, Kondisi Dinding, Kondisi Langit-langit, Aroma / Bau.
+                </p>
+              </div>
+              <button type="submit" class="btn-primary touch-manipulation w-full py-2.5 text-sm">
+                ${editingLocObj ? 'Perbarui Lokasi di Daftar' : '+ Tambah Lokasi ke Daftar'}
+              </button>
+            </form>
+
+            <div class="lg:col-span-7 bg-white rounded-xl border border-slate-200 p-3.5 space-y-3">
+              <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-2">
+                <h4 class="text-xs font-bold uppercase tracking-wide text-slate-700">
+                  Daftar Sub-Ruangan (${mappingCleanerDraft.length} Lokasi)
+                </h4>
+                <button type="button" id="btn-save-cleaner-locs" class="btn-primary touch-manipulation w-full sm:w-auto py-2.5 sm:py-1.5 text-xs">
+                  Simpan Mapping ke Database
+                </button>
+              </div>
+              ${
+                mappingCleanerDraft.length === 0
+                  ? `<div class="py-8 text-center text-xs text-slate-500">
+                      Belum ada sub-ruangan yang di-mapping untuk <strong>${escapeHtml(mappingUnit.name)}</strong>.<br/>
+                      Klik <strong>Isi Template Standar</strong> atau tambah manual di formulir samping.
+                    </div>`
+                  : `<div class="divide-y divide-slate-100">
+                      ${mappingCleanerDraft
+                        .map((loc, idx) => {
+                          const typeMeta = CLEANER_LOCATION_TYPES.find((t) => t.id === loc.locationType);
+                          return `
+                            <div class="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                              <div class="min-w-0">
+                                <div class="text-sm font-semibold text-slate-800 flex flex-wrap items-center gap-1.5">
+                                  <span class="text-xs font-mono text-slate-400">${idx + 1}.</span>
+                                  <span>${escapeHtml(loc.name)}</span>
+                                  ${loc.zoneGroup ? `<span class="badge-slate text-[10px]">${escapeHtml(loc.zoneGroup)}</span>` : ''}
+                                  <span class="${loc.active !== false ? 'badge-green' : 'badge-slate'} text-[10px]">${loc.active !== false ? 'Aktif' : 'Nonaktif'}</span>
+                                </div>
+                                <div class="text-[11px] text-slate-500 mt-0.5">
+                                  ${escapeHtml(typeMeta?.label || loc.locationType || 'Umum')} •
+                                  ${(loc.checkItems || []).length} parameter: ${escapeHtml((loc.checkItems || []).map((c) => c.label).join(', '))}
+                                </div>
+                              </div>
+                              <div class="flex flex-wrap items-center gap-1 shrink-0">
+                                <button type="button" class="btn-secondary touch-manipulation text-xs px-2 py-1.5 cloc-move-up" data-idx="${idx}" ${idx === 0 ? 'disabled' : ''} title="Naik">↑</button>
+                                <button type="button" class="btn-secondary touch-manipulation text-xs px-2 py-1.5 cloc-move-down" data-idx="${idx}" ${idx === mappingCleanerDraft.length - 1 ? 'disabled' : ''} title="Turun">↓</button>
+                                <button type="button" class="btn-secondary touch-manipulation text-xs px-2.5 py-1.5 cloc-edit-btn" data-idx="${idx}">Edit</button>
+                                <button type="button" class="btn-secondary touch-manipulation text-xs px-2.5 py-1.5 cloc-toggle-btn" data-idx="${idx}">${loc.active !== false ? 'Nonaktif' : 'Aktifkan'}</button>
+                                <button type="button" class="btn-secondary touch-manipulation text-xs px-2.5 py-1.5 text-rose-700 cloc-del-btn" data-idx="${idx}">Hapus</button>
+                              </div>
+                            </div>
+                          `;
+                        })
+                        .join('')}
+                    </div>`
+              }
+            </div>
+          </div>
+        </div>
+      `
+      : '';
+
     host.innerHTML = `
+      <div class="space-y-4">
+      ${cleanerMappingPanelHtml}
       <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
         <div class="card p-4 lg:col-span-5 space-y-3 h-fit">
           <div class="flex items-center justify-between border-b border-slate-100 pb-2">
@@ -991,12 +1364,13 @@ export function renderAdminView(container, state, callbacks, section = 'admin_ro
                                   ? `<span class="inline-flex items-center rounded bg-teal-50 border border-teal-200 px-1.5 py-0.5 text-[11px] font-medium text-teal-800">${escapeHtml(inst.name)}</span>`
                                   : `<span class="inline-flex items-center rounded bg-amber-50 border border-amber-200 px-1.5 py-0.5 text-[11px] text-amber-800">Belum ada instalasi</span>`
                               }
-                              <span>${escapeHtml(u.group || '-')} • ${(u.sdmCategories || DEFAULT_SDM_CATEGORIES).length} kategori SDM • ${(u.checklistItems || []).length} ceklis kritis</span>
+                              <span>${escapeHtml(u.group || '-')} • ${(u.sdmCategories || DEFAULT_SDM_CATEGORIES).length} kategori SDM • ${(u.checklistItems || []).length} ceklis kritis • <strong class="${(u.cleanerLocations || []).filter((l) => l.active !== false).length > 0 ? 'text-teal-700' : 'text-amber-700'}">${(u.cleanerLocations || []).filter((l) => l.active !== false).length} zona cleaner</strong></span>
                             </div>
                           </div>
-                          <div class="flex gap-1.5">
-                            <button type="button" class="btn-secondary text-xs px-2.5 py-1 edit-unit-btn" data-id="${escapeHtml(u.unitId)}">Edit</button>
-                            <button type="button" class="btn-secondary text-xs px-2.5 py-1 toggle-unit-btn" data-id="${escapeHtml(u.unitId)}" data-active="${u.active !== false}">
+                          <div class="flex flex-wrap gap-1.5">
+                            <button type="button" class="btn-secondary touch-manipulation text-xs px-2.5 py-1.5 text-teal-800 border-teal-300 bg-teal-50/60 hover:bg-teal-100 map-cleaner-loc-btn" data-id="${escapeHtml(u.unitId)}">Zona Cleaner (${(u.cleanerLocations || []).filter((l) => l.active !== false).length})</button>
+                            <button type="button" class="btn-secondary touch-manipulation text-xs px-2.5 py-1.5 edit-unit-btn" data-id="${escapeHtml(u.unitId)}">Edit</button>
+                            <button type="button" class="btn-secondary touch-manipulation text-xs px-2.5 py-1.5 toggle-unit-btn" data-id="${escapeHtml(u.unitId)}" data-active="${u.active !== false}">
                               ${u.active !== false ? 'Nonaktifkan' : 'Aktifkan'}
                             </button>
                           </div>
@@ -1007,6 +1381,7 @@ export function renderAdminView(container, state, callbacks, section = 'admin_ro
             }
           </div>
         </div>
+      </div>
       </div>
     `;
 
@@ -1109,6 +1484,194 @@ export function renderAdminView(container, state, callbacks, section = 'admin_ro
         callbacks.onToast(err?.message || 'Gagal menyimpan ruangan.', 'error');
       }
     });
+
+    host.querySelectorAll('.map-cleaner-loc-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const targetUnit = state.units.find((u) => u.unitId === btn.dataset.id);
+        if (!targetUnit) return;
+        mappingCleanerUnitId = targetUnit.unitId;
+        mappingCleanerDraft = structuredClone(
+          Array.isArray(targetUnit.cleanerLocations) ? targetUnit.cleanerLocations : []
+        );
+        editingCleanerLocIdx = -1;
+        renderUnitsSection(host);
+        host.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    });
+
+    if (mappingUnit) {
+      host.querySelector('#btn-close-cleaner-loc')?.addEventListener('click', () => {
+        mappingCleanerUnitId = null;
+        mappingCleanerDraft = [];
+        editingCleanerLocIdx = -1;
+        renderUnitsSection(host);
+      });
+
+      host.querySelector('#btn-cancel-edit-loc')?.addEventListener('click', () => {
+        editingCleanerLocIdx = -1;
+        renderUnitsSection(host);
+      });
+
+      const clocTypeEl = host.querySelector('#cloc-type');
+      const clocChecksEl = host.querySelector('#cloc-checks');
+      host.querySelector('#btn-reset-cloc-checks')?.addEventListener('click', () => {
+        const items = getDefaultCheckItemsForLocationType(clocTypeEl?.value || 'umum');
+        if (clocChecksEl) clocChecksEl.value = items.map((c) => c.label).join('\n');
+      });
+      clocTypeEl?.addEventListener('change', () => {
+        if (editingCleanerLocIdx < 0 && clocChecksEl) {
+          const items = getDefaultCheckItemsForLocationType(clocTypeEl.value);
+          clocChecksEl.value = items.map((c) => c.label).join('\n');
+        }
+      });
+
+      host.querySelector('#btn-fill-cleaner-loc-template')?.addEventListener('click', () => {
+        const tpl = buildTemplateCleanerLocations(mappingUnit.unitId);
+        const existingNames = new Set(mappingCleanerDraft.map((l) => l.name.toLowerCase()));
+        let added = 0;
+        for (const item of tpl) {
+          if (!existingNames.has(item.name.toLowerCase())) {
+            mappingCleanerDraft.push({ ...item, order: mappingCleanerDraft.length + 1 });
+            added += 1;
+          }
+        }
+        callbacks.onToast(
+          added > 0
+            ? `${added} lokasi standar ditambahkan ke daftar. Klik "Simpan Mapping ke Database" untuk menyimpan.`
+            : 'Semua lokasi template standar sudah ada di daftar.',
+          added > 0 ? 'success' : 'warning'
+        );
+        renderUnitsSection(host);
+      });
+
+      host.querySelector('#cleaner-loc-form')?.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const name = String(host.querySelector('#cloc-name')?.value || '').trim();
+        const locationType = String(clocTypeEl?.value || 'umum').trim();
+        const zoneGroup = String(host.querySelector('#cloc-zone')?.value || '').trim();
+        const checkLines = String(clocChecksEl?.value || '')
+          .split('\n')
+          .map((s) => s.trim())
+          .filter(Boolean);
+        if (!name) {
+          callbacks.onToast('Nama sub-ruangan wajib diisi.', 'error');
+          return;
+        }
+        const checkItems = (
+          checkLines.length > 0
+            ? checkLines
+            : getDefaultCheckItemsForLocationType(locationType).map((c) => c.label)
+        ).map((label, idx) => ({
+          id: label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 28) || `chk_${idx + 1}`,
+          label
+        }));
+
+        if (editingCleanerLocIdx >= 0 && mappingCleanerDraft[editingCleanerLocIdx]) {
+          const prev = mappingCleanerDraft[editingCleanerLocIdx];
+          mappingCleanerDraft[editingCleanerLocIdx] = {
+            ...prev,
+            name,
+            locationType,
+            zoneGroup,
+            checkItems
+          };
+          editingCleanerLocIdx = -1;
+          callbacks.onToast('Sub-ruangan diperbarui di daftar. Klik "Simpan Mapping ke Database".', 'success');
+        } else {
+          const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32) || `loc-${Date.now()}`;
+          mappingCleanerDraft.push({
+            locationId: `${mappingUnit.unitId}-${slug}`,
+            name,
+            locationType,
+            zoneGroup,
+            order: mappingCleanerDraft.length + 1,
+            active: true,
+            checkItems
+          });
+          callbacks.onToast('Sub-ruangan ditambahkan ke daftar. Klik "Simpan Mapping ke Database".', 'success');
+        }
+        renderUnitsSection(host);
+      });
+
+      host.querySelectorAll('.cloc-edit-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          editingCleanerLocIdx = Number(btn.dataset.idx);
+          renderUnitsSection(host);
+        });
+      });
+
+      host.querySelectorAll('.cloc-toggle-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const idx = Number(btn.dataset.idx);
+          if (!mappingCleanerDraft[idx]) return;
+          mappingCleanerDraft[idx].active = mappingCleanerDraft[idx].active === false;
+          renderUnitsSection(host);
+        });
+      });
+
+      host.querySelectorAll('.cloc-del-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const idx = Number(btn.dataset.idx);
+          mappingCleanerDraft.splice(idx, 1);
+          mappingCleanerDraft.forEach((l, i) => {
+            l.order = i + 1;
+          });
+          if (editingCleanerLocIdx === idx) editingCleanerLocIdx = -1;
+          renderUnitsSection(host);
+        });
+      });
+
+      host.querySelectorAll('.cloc-move-up').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const idx = Number(btn.dataset.idx);
+          if (idx <= 0) return;
+          [mappingCleanerDraft[idx - 1], mappingCleanerDraft[idx]] = [
+            mappingCleanerDraft[idx],
+            mappingCleanerDraft[idx - 1]
+          ];
+          mappingCleanerDraft.forEach((l, i) => {
+            l.order = i + 1;
+          });
+          renderUnitsSection(host);
+        });
+      });
+
+      host.querySelectorAll('.cloc-move-down').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const idx = Number(btn.dataset.idx);
+          if (idx < 0 || idx >= mappingCleanerDraft.length - 1) return;
+          [mappingCleanerDraft[idx + 1], mappingCleanerDraft[idx]] = [
+            mappingCleanerDraft[idx],
+            mappingCleanerDraft[idx + 1]
+          ];
+          mappingCleanerDraft.forEach((l, i) => {
+            l.order = i + 1;
+          });
+          renderUnitsSection(host);
+        });
+      });
+
+      host.querySelector('#btn-save-cleaner-locs')?.addEventListener('click', async () => {
+        try {
+          const saved = await saveUnitCleanerLocations(mappingUnit.unitId, mappingCleanerDraft);
+          await recordAuditLog(
+            {
+              action: 'MAP_CLEANER_LOCATIONS',
+              target: mappingUnit.unitId,
+              detail: `${mappingUnit.name} (${saved.length} zona/sub-ruangan cleaner)`
+            },
+            currentUser
+          );
+          await callbacks.onRefreshUnits();
+          mappingCleanerDraft = structuredClone(saved);
+          editingCleanerLocIdx = -1;
+          callbacks.onToast(`Mapping ${saved.length} zona cleaner untuk ${mappingUnit.name} berhasil disimpan.`, 'success');
+          renderUnitsSection(host);
+        } catch (err) {
+          callbacks.onToast(err?.message || 'Gagal menyimpan mapping zona cleaner.', 'error');
+        }
+      });
+    }
 
     host.querySelectorAll('.edit-unit-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1367,7 +1930,169 @@ export function renderAdminView(container, state, callbacks, section = 'admin_ro
       (r) => r.active !== false || assignedRolesSet.has(r.roleId)
     );
 
+    const mappingUnit = mappingCleanerUnitId
+      ? state.units.find((u) => u.unitId === mappingCleanerUnitId) || null
+      : null;
+
+    const editingLocObj =
+      editingCleanerLocIdx >= 0 && mappingCleanerDraft[editingCleanerLocIdx]
+        ? mappingCleanerDraft[editingCleanerLocIdx]
+        : null;
+
+    const cleanerMappingPanelHtml = mappingUnit
+      ? `
+        <div class="card p-4 border-2 border-teal-500 bg-teal-50/20 space-y-4">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-teal-200 pb-2.5">
+            <div>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="badge-green text-[11px]">Mapping Area Cleaner</span>
+                <span class="text-xs font-mono text-slate-500">${escapeHtml(mappingUnit.unitId)}</span>
+              </div>
+              <h3 class="text-base font-bold text-slate-800 mt-1">
+                Zona / Sub-Ruangan Cleaner — ${escapeHtml(mappingUnit.name)}
+              </h3>
+              <p class="text-xs text-slate-600 mt-0.5">
+                Atur daftar sub-ruangan (location) beserta parameter checklist kebersihan agar petugas Cleaner langsung mengenali area tugasnya.
+              </p>
+            </div>
+            <div class="flex flex-col sm:flex-row gap-2 shrink-0">
+              <button type="button" id="btn-fill-cleaner-loc-template" class="btn-secondary touch-manipulation w-full sm:w-auto py-2.5 sm:py-1.5 text-xs">
+                Isi Template Standar
+              </button>
+              <button type="button" id="btn-close-cleaner-loc" class="btn-secondary touch-manipulation w-full sm:w-auto py-2.5 sm:py-1.5 text-xs">
+                Tutup Mapping
+              </button>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <form id="cleaner-loc-form" class="lg:col-span-5 bg-white rounded-xl border border-slate-200 p-3.5 space-y-3 h-fit">
+              <div class="flex items-center justify-between">
+                <h4 class="text-xs font-bold uppercase tracking-wide text-slate-700">
+                  ${editingLocObj ? `Edit Lokasi: ${escapeHtml(editingLocObj.name)}` : 'Tambah Sub-Ruangan (Location)'}
+                </h4>
+                ${
+                  editingLocObj
+                    ? `<button type="button" id="btn-cancel-edit-loc" class="text-xs text-slate-500 hover:text-slate-800">Batal</button>`
+                    : ''
+                }
+              </div>
+              <div>
+                <label class="label-field">Nama Sub-Ruangan / Location</label>
+                <input
+                  id="cloc-name"
+                  type="text"
+                  required
+                  class="input-field"
+                  placeholder="Contoh: Ruang Triase, Toilet Pasien, Koridor IGD"
+                  value="${escapeHtml(editingLocObj?.name || '')}"
+                />
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label class="label-field">Tipe Lokasi</label>
+                  <select id="cloc-type" class="input-field">
+                    ${CLEANER_LOCATION_TYPES.map(
+                      (t) =>
+                        `<option value="${escapeHtml(t.id)}" ${(editingLocObj?.locationType || 'ruang_tindakan') === t.id ? 'selected' : ''}>${escapeHtml(t.label)}</option>`
+                    ).join('')}
+                  </select>
+                </div>
+                <div>
+                  <label class="label-field">Kelompok Zona (Opsional)</label>
+                  <input
+                    id="cloc-zone"
+                    type="text"
+                    class="input-field"
+                    placeholder="Contoh: Zona A / Zona B"
+                    value="${escapeHtml(editingLocObj?.zoneGroup || '')}"
+                  />
+                </div>
+              </div>
+              <div>
+                <div class="flex items-center justify-between gap-2 mb-1">
+                  <label class="label-field mb-0">Parameter Checklist (1 item per baris)</label>
+                  <button type="button" id="btn-reset-cloc-checks" class="text-[11px] text-teal-700 hover:underline font-medium">
+                    Reset sesuai Tipe
+                  </button>
+                </div>
+                <textarea
+                  id="cloc-checks"
+                  rows="5"
+                  class="input-field text-base sm:text-xs"
+                  placeholder="Kondisi Lantai&#10;Kondisi Dinding&#10;Kondisi Langit-langit&#10;Aroma / Bau"
+                >${escapeHtml(
+                  (
+                    editingLocObj?.checkItems ||
+                    getDefaultCheckItemsForLocationType(editingLocObj?.locationType || 'ruang_tindakan')
+                  )
+                    .map((c) => c.label)
+                    .join('\n')
+                )}</textarea>
+                <p class="text-[11px] text-slate-400 mt-0.5">
+                  Standar wajib: Kondisi Lantai, Kondisi Dinding, Kondisi Langit-langit, Aroma / Bau.
+                </p>
+              </div>
+              <button type="submit" class="btn-primary touch-manipulation w-full py-2.5 text-sm">
+                ${editingLocObj ? 'Perbarui Lokasi di Daftar' : '+ Tambah Lokasi ke Daftar'}
+              </button>
+            </form>
+
+            <div class="lg:col-span-7 bg-white rounded-xl border border-slate-200 p-3.5 space-y-3">
+              <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-2">
+                <h4 class="text-xs font-bold uppercase tracking-wide text-slate-700">
+                  Daftar Sub-Ruangan (${mappingCleanerDraft.length} Lokasi)
+                </h4>
+                <button type="button" id="btn-save-cleaner-locs" class="btn-primary touch-manipulation w-full sm:w-auto py-2.5 sm:py-1.5 text-xs">
+                  Simpan Mapping ke Database
+                </button>
+              </div>
+              ${
+                mappingCleanerDraft.length === 0
+                  ? `<div class="py-8 text-center text-xs text-slate-500">
+                      Belum ada sub-ruangan yang di-mapping untuk <strong>${escapeHtml(mappingUnit.name)}</strong>.<br/>
+                      Klik <strong>Isi Template Standar</strong> atau tambah manual di formulir samping.
+                    </div>`
+                  : `<div class="divide-y divide-slate-100">
+                      ${mappingCleanerDraft
+                        .map((loc, idx) => {
+                          const typeMeta = CLEANER_LOCATION_TYPES.find((t) => t.id === loc.locationType);
+                          return `
+                            <div class="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                              <div class="min-w-0">
+                                <div class="text-sm font-semibold text-slate-800 flex flex-wrap items-center gap-1.5">
+                                  <span class="text-xs font-mono text-slate-400">${idx + 1}.</span>
+                                  <span>${escapeHtml(loc.name)}</span>
+                                  ${loc.zoneGroup ? `<span class="badge-slate text-[10px]">${escapeHtml(loc.zoneGroup)}</span>` : ''}
+                                  <span class="${loc.active !== false ? 'badge-green' : 'badge-slate'} text-[10px]">${loc.active !== false ? 'Aktif' : 'Nonaktif'}</span>
+                                </div>
+                                <div class="text-[11px] text-slate-500 mt-0.5">
+                                  ${escapeHtml(typeMeta?.label || loc.locationType || 'Umum')} •
+                                  ${(loc.checkItems || []).length} parameter: ${escapeHtml((loc.checkItems || []).map((c) => c.label).join(', '))}
+                                </div>
+                              </div>
+                              <div class="flex flex-wrap items-center gap-1 shrink-0">
+                                <button type="button" class="btn-secondary touch-manipulation text-xs px-2 py-1.5 cloc-move-up" data-idx="${idx}" ${idx === 0 ? 'disabled' : ''} title="Naik">↑</button>
+                                <button type="button" class="btn-secondary touch-manipulation text-xs px-2 py-1.5 cloc-move-down" data-idx="${idx}" ${idx === mappingCleanerDraft.length - 1 ? 'disabled' : ''} title="Turun">↓</button>
+                                <button type="button" class="btn-secondary touch-manipulation text-xs px-2.5 py-1.5 cloc-edit-btn" data-idx="${idx}">Edit</button>
+                                <button type="button" class="btn-secondary touch-manipulation text-xs px-2.5 py-1.5 cloc-toggle-btn" data-idx="${idx}">${loc.active !== false ? 'Nonaktif' : 'Aktifkan'}</button>
+                                <button type="button" class="btn-secondary touch-manipulation text-xs px-2.5 py-1.5 text-rose-700 cloc-del-btn" data-idx="${idx}">Hapus</button>
+                              </div>
+                            </div>
+                          `;
+                        })
+                        .join('')}
+                    </div>`
+              }
+            </div>
+          </div>
+        </div>
+      `
+      : '';
+
     host.innerHTML = `
+      <div class="space-y-4">
+      ${cleanerMappingPanelHtml}
       <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
         <div class="space-y-4 lg:col-span-5">
           <!-- Form Tambah / Edit User -->
@@ -1728,7 +2453,169 @@ export function renderAdminView(container, state, callbacks, section = 'admin_ro
       }
     }
 
+    const mappingUnit = mappingCleanerUnitId
+      ? state.units.find((u) => u.unitId === mappingCleanerUnitId) || null
+      : null;
+
+    const editingLocObj =
+      editingCleanerLocIdx >= 0 && mappingCleanerDraft[editingCleanerLocIdx]
+        ? mappingCleanerDraft[editingCleanerLocIdx]
+        : null;
+
+    const cleanerMappingPanelHtml = mappingUnit
+      ? `
+        <div class="card p-4 border-2 border-teal-500 bg-teal-50/20 space-y-4">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-teal-200 pb-2.5">
+            <div>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="badge-green text-[11px]">Mapping Area Cleaner</span>
+                <span class="text-xs font-mono text-slate-500">${escapeHtml(mappingUnit.unitId)}</span>
+              </div>
+              <h3 class="text-base font-bold text-slate-800 mt-1">
+                Zona / Sub-Ruangan Cleaner — ${escapeHtml(mappingUnit.name)}
+              </h3>
+              <p class="text-xs text-slate-600 mt-0.5">
+                Atur daftar sub-ruangan (location) beserta parameter checklist kebersihan agar petugas Cleaner langsung mengenali area tugasnya.
+              </p>
+            </div>
+            <div class="flex flex-col sm:flex-row gap-2 shrink-0">
+              <button type="button" id="btn-fill-cleaner-loc-template" class="btn-secondary touch-manipulation w-full sm:w-auto py-2.5 sm:py-1.5 text-xs">
+                Isi Template Standar
+              </button>
+              <button type="button" id="btn-close-cleaner-loc" class="btn-secondary touch-manipulation w-full sm:w-auto py-2.5 sm:py-1.5 text-xs">
+                Tutup Mapping
+              </button>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <form id="cleaner-loc-form" class="lg:col-span-5 bg-white rounded-xl border border-slate-200 p-3.5 space-y-3 h-fit">
+              <div class="flex items-center justify-between">
+                <h4 class="text-xs font-bold uppercase tracking-wide text-slate-700">
+                  ${editingLocObj ? `Edit Lokasi: ${escapeHtml(editingLocObj.name)}` : 'Tambah Sub-Ruangan (Location)'}
+                </h4>
+                ${
+                  editingLocObj
+                    ? `<button type="button" id="btn-cancel-edit-loc" class="text-xs text-slate-500 hover:text-slate-800">Batal</button>`
+                    : ''
+                }
+              </div>
+              <div>
+                <label class="label-field">Nama Sub-Ruangan / Location</label>
+                <input
+                  id="cloc-name"
+                  type="text"
+                  required
+                  class="input-field"
+                  placeholder="Contoh: Ruang Triase, Toilet Pasien, Koridor IGD"
+                  value="${escapeHtml(editingLocObj?.name || '')}"
+                />
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label class="label-field">Tipe Lokasi</label>
+                  <select id="cloc-type" class="input-field">
+                    ${CLEANER_LOCATION_TYPES.map(
+                      (t) =>
+                        `<option value="${escapeHtml(t.id)}" ${(editingLocObj?.locationType || 'ruang_tindakan') === t.id ? 'selected' : ''}>${escapeHtml(t.label)}</option>`
+                    ).join('')}
+                  </select>
+                </div>
+                <div>
+                  <label class="label-field">Kelompok Zona (Opsional)</label>
+                  <input
+                    id="cloc-zone"
+                    type="text"
+                    class="input-field"
+                    placeholder="Contoh: Zona A / Zona B"
+                    value="${escapeHtml(editingLocObj?.zoneGroup || '')}"
+                  />
+                </div>
+              </div>
+              <div>
+                <div class="flex items-center justify-between gap-2 mb-1">
+                  <label class="label-field mb-0">Parameter Checklist (1 item per baris)</label>
+                  <button type="button" id="btn-reset-cloc-checks" class="text-[11px] text-teal-700 hover:underline font-medium">
+                    Reset sesuai Tipe
+                  </button>
+                </div>
+                <textarea
+                  id="cloc-checks"
+                  rows="5"
+                  class="input-field text-base sm:text-xs"
+                  placeholder="Kondisi Lantai&#10;Kondisi Dinding&#10;Kondisi Langit-langit&#10;Aroma / Bau"
+                >${escapeHtml(
+                  (
+                    editingLocObj?.checkItems ||
+                    getDefaultCheckItemsForLocationType(editingLocObj?.locationType || 'ruang_tindakan')
+                  )
+                    .map((c) => c.label)
+                    .join('\n')
+                )}</textarea>
+                <p class="text-[11px] text-slate-400 mt-0.5">
+                  Standar wajib: Kondisi Lantai, Kondisi Dinding, Kondisi Langit-langit, Aroma / Bau.
+                </p>
+              </div>
+              <button type="submit" class="btn-primary touch-manipulation w-full py-2.5 text-sm">
+                ${editingLocObj ? 'Perbarui Lokasi di Daftar' : '+ Tambah Lokasi ke Daftar'}
+              </button>
+            </form>
+
+            <div class="lg:col-span-7 bg-white rounded-xl border border-slate-200 p-3.5 space-y-3">
+              <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-2">
+                <h4 class="text-xs font-bold uppercase tracking-wide text-slate-700">
+                  Daftar Sub-Ruangan (${mappingCleanerDraft.length} Lokasi)
+                </h4>
+                <button type="button" id="btn-save-cleaner-locs" class="btn-primary touch-manipulation w-full sm:w-auto py-2.5 sm:py-1.5 text-xs">
+                  Simpan Mapping ke Database
+                </button>
+              </div>
+              ${
+                mappingCleanerDraft.length === 0
+                  ? `<div class="py-8 text-center text-xs text-slate-500">
+                      Belum ada sub-ruangan yang di-mapping untuk <strong>${escapeHtml(mappingUnit.name)}</strong>.<br/>
+                      Klik <strong>Isi Template Standar</strong> atau tambah manual di formulir samping.
+                    </div>`
+                  : `<div class="divide-y divide-slate-100">
+                      ${mappingCleanerDraft
+                        .map((loc, idx) => {
+                          const typeMeta = CLEANER_LOCATION_TYPES.find((t) => t.id === loc.locationType);
+                          return `
+                            <div class="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                              <div class="min-w-0">
+                                <div class="text-sm font-semibold text-slate-800 flex flex-wrap items-center gap-1.5">
+                                  <span class="text-xs font-mono text-slate-400">${idx + 1}.</span>
+                                  <span>${escapeHtml(loc.name)}</span>
+                                  ${loc.zoneGroup ? `<span class="badge-slate text-[10px]">${escapeHtml(loc.zoneGroup)}</span>` : ''}
+                                  <span class="${loc.active !== false ? 'badge-green' : 'badge-slate'} text-[10px]">${loc.active !== false ? 'Aktif' : 'Nonaktif'}</span>
+                                </div>
+                                <div class="text-[11px] text-slate-500 mt-0.5">
+                                  ${escapeHtml(typeMeta?.label || loc.locationType || 'Umum')} •
+                                  ${(loc.checkItems || []).length} parameter: ${escapeHtml((loc.checkItems || []).map((c) => c.label).join(', '))}
+                                </div>
+                              </div>
+                              <div class="flex flex-wrap items-center gap-1 shrink-0">
+                                <button type="button" class="btn-secondary touch-manipulation text-xs px-2 py-1.5 cloc-move-up" data-idx="${idx}" ${idx === 0 ? 'disabled' : ''} title="Naik">↑</button>
+                                <button type="button" class="btn-secondary touch-manipulation text-xs px-2 py-1.5 cloc-move-down" data-idx="${idx}" ${idx === mappingCleanerDraft.length - 1 ? 'disabled' : ''} title="Turun">↓</button>
+                                <button type="button" class="btn-secondary touch-manipulation text-xs px-2.5 py-1.5 cloc-edit-btn" data-idx="${idx}">Edit</button>
+                                <button type="button" class="btn-secondary touch-manipulation text-xs px-2.5 py-1.5 cloc-toggle-btn" data-idx="${idx}">${loc.active !== false ? 'Nonaktif' : 'Aktifkan'}</button>
+                                <button type="button" class="btn-secondary touch-manipulation text-xs px-2.5 py-1.5 text-rose-700 cloc-del-btn" data-idx="${idx}">Hapus</button>
+                              </div>
+                            </div>
+                          `;
+                        })
+                        .join('')}
+                    </div>`
+              }
+            </div>
+          </div>
+        </div>
+      `
+      : '';
+
     host.innerHTML = `
+      <div class="space-y-4">
+      ${cleanerMappingPanelHtml}
       <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
         <div class="card p-4 lg:col-span-5 space-y-3 h-fit">
           <div class="flex items-center justify-between border-b border-slate-100 pb-2">
@@ -2233,9 +3120,9 @@ export function renderAdminView(container, state, callbacks, section = 'admin_ro
   }
 
   // ==================== 5. MASTER DATA: AUDIT LOG ====================
-  async function renderAuditSection(host) {
+  async function renderAuditSection(host, auditLimit = 50, forceRefresh = false) {
     host.innerHTML = `<div class="card p-6 text-center text-sm text-slate-500">Memuat audit log aktivitas...</div>`;
-    const logs = await getAuditLogs(200).catch(() => []);
+    const logs = await getAuditLogs(auditLimit, { forceRefresh }).catch(() => []);
 
     const logFilter = {
       search: '',
@@ -2325,6 +3212,11 @@ export function renderAdminView(container, state, callbacks, section = 'admin_ro
             <span id="audit-logs-count" class="badge-slate">${logs.length} / ${logs.length}</span>
           </div>
           <div class="flex flex-wrap gap-1.5 w-full sm:w-auto">
+            ${
+              logs.length >= auditLimit && auditLimit < 200
+                ? `<button type="button" id="btn-load-more-logs" class="btn-secondary touch-manipulation flex-1 sm:flex-none text-xs px-3 py-2 sm:py-1">Muat +50 Lagi</button>`
+                : ''
+            }
             <button type="button" id="btn-export-logs-csv" class="btn-secondary touch-manipulation flex-1 sm:flex-none text-xs px-3 py-2 sm:py-1">Unduh CSV</button>
             <button type="button" id="btn-refresh-logs" class="btn-secondary touch-manipulation flex-1 sm:flex-none text-xs px-3 py-2 sm:py-1">Muat Ulang</button>
           </div>
@@ -2379,7 +3271,10 @@ export function renderAdminView(container, state, callbacks, section = 'admin_ro
       downloadAuditLogsCsv(filtered, `audit-log_${getTodayISO()}.csv`);
       callbacks.onToast(`${filtered.length} baris audit log berhasil diekspor ke CSV.`, 'success');
     });
-    host.querySelector('#btn-refresh-logs')?.addEventListener('click', () => renderAuditSection(host));
+    host.querySelector('#btn-load-more-logs')?.addEventListener('click', () => {
+      renderAuditSection(host, Math.min(200, auditLimit + 50), false);
+    });
+    host.querySelector('#btn-refresh-logs')?.addEventListener('click', () => renderAuditSection(host, auditLimit, true));
   }
 
   // ==================== 6. MASTER DATA: PENGUMUMAN ====================
@@ -2552,7 +3447,7 @@ export function renderAdminView(container, state, callbacks, section = 'admin_ro
       }
     }
 
-    async function loadBackupHistory() {
+    async function loadBackupHistory(forceRefresh = false) {
       const mobileList = host.querySelector('#backup-history-mobile');
       const tbody = host.querySelector('#backup-history-tbody');
       if (mobileList) {
@@ -2561,7 +3456,7 @@ export function renderAdminView(container, state, callbacks, section = 'admin_ro
       if (tbody) {
         tbody.innerHTML = `<tr><td colspan="5" class="py-4 text-center text-slate-500">Memuat riwayat backup & restore...</td></tr>`;
       }
-      historyItems = await getBackupRestoreHistory(100).catch(() => []);
+      historyItems = await getBackupRestoreHistory(100, { forceRefresh }).catch(() => []);
       renderBackupReminderBanner();
       renderHistoryDom();
     }
@@ -2628,7 +3523,7 @@ export function renderAdminView(container, state, callbacks, section = 'admin_ro
     });
 
     host.querySelector('#btn-refresh-backup-history')?.addEventListener('click', () => {
-      loadBackupHistory();
+      loadBackupHistory(true);
     });
 
     host.querySelector('#btn-backup-json')?.addEventListener('click', async (e) => {
@@ -2673,6 +3568,8 @@ export function renderAdminView(container, state, callbacks, section = 'admin_ro
           shift_rosters: allRosters,
           role_tasks: extraCols.role_tasks || [],
           daily_activity_plans: extraCols.daily_activity_plans || [],
+          cleaner_reports: extraCols.cleaner_reports || [],
+          facility_issues: extraCols.facility_issues || [],
           registration_tokens: extraCols.registration_tokens || [],
           app_settings: {
             shift_schedules: latestScheds,

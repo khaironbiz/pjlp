@@ -533,6 +533,44 @@ export function renderRosterView(container, state, callbacks) {
         const confirmedTodayShifts = todayRow.shifts.filter(
           (s) => s.confirmation?.status === 'confirmed'
         );
+        if (currentUser.role === 'cleaner') {
+          const defaultShiftCode = confirmedTodayShifts[0]?.code || todayRow.shifts[0]?.code || 'P';
+          const shortcutWrap = document.createElement('div');
+          shortcutWrap.className = 'card p-3.5 sm:p-4 border-2 border-teal-500 bg-teal-50/30 space-y-2.5 mb-3 no-print';
+          shortcutWrap.innerHTML = `
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="badge-green text-[11px]">Input Laporan Cleaner</span>
+                  <span class="text-xs text-slate-600">${escapeHtml(formatDateID(todayISO))}</span>
+                </div>
+                <h3 class="text-sm sm:text-base font-bold text-slate-800 mt-1">
+                  Checklist Kebersihan per Zona &amp; Lapor Kerusakan Fasilitas
+                </h3>
+                <p class="text-xs text-slate-600 mt-0.5">
+                  Cek kondisi lantai, dinding, langit-langit, dan aroma per sub-ruangan tugas Anda atau laporkan kerusakan fasilitas.
+                </p>
+              </div>
+              <div class="flex flex-col sm:flex-row gap-2 shrink-0">
+                <button type="button" id="btn-roster-open-cleaner-check" class="btn-primary touch-manipulation w-full sm:w-auto py-2.5 sm:py-2 px-4 text-xs font-semibold">
+                  ✓ Isi Checklist Kebersihan
+                </button>
+                <button type="button" id="btn-roster-open-cleaner-issue" class="btn-secondary touch-manipulation w-full sm:w-auto py-2.5 sm:py-2 px-4 text-xs font-semibold text-rose-700 border-rose-300">
+                  🔧 Lapor Kerusakan
+                </button>
+              </div>
+            </div>
+          `;
+          planHost.parentNode?.insertBefore(shortcutWrap, planHost);
+          shortcutWrap.querySelector('#btn-roster-open-cleaner-check')?.addEventListener('click', () => {
+            state.cleanerDraftContext = { mode: 'checklist', date: todayISO, shiftCode: defaultShiftCode };
+            callbacks.onNavigate('cleaner_form');
+          });
+          shortcutWrap.querySelector('#btn-roster-open-cleaner-issue')?.addEventListener('click', () => {
+            state.cleanerDraftContext = { mode: 'issue', date: todayISO, shiftCode: defaultShiftCode };
+            callbacks.onNavigate('cleaner_form');
+          });
+        }
         renderDailyActivityPlanCard({
           host: planHost,
           currentUser,

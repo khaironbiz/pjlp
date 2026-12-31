@@ -79,27 +79,41 @@ export function normalizeRoleTaskItem(raw, idx = 0) {
   };
 }
 
-export async function getRoleTasks(roleId) {
+const ROLE_TASKS_CACHE_TTL_MS = 5 * 60 * 1000;
+const roleTasksCache = new Map();
+
+export async function getRoleTasks(roleId, { forceRefresh = false } = {}) {
   const cleanRole = normalizeRosterRoleId(roleId);
+  const cached = roleTasksCache.get(cleanRole);
+  if (!forceRefresh && cached && Date.now() - cached.at < ROLE_TASKS_CACHE_TTL_MS) {
+    return cached.data;
+  }
   if (isFirebaseConfigured && db) {
     try {
       const snap = await getDoc(doc(db, 'role_tasks', cleanRole));
-      if (!snap.exists()) return [];
+      if (!snap.exists()) {
+        roleTasksCache.set(cleanRole, { data: [], at: Date.now() });
+        return [];
+      }
       const data = snap.data();
-      return (Array.isArray(data?.tasks) ? data.tasks : [])
+      const list = (Array.isArray(data?.tasks) ? data.tasks : [])
         .map((t, i) => normalizeRoleTaskItem(t, i))
         .filter((t) => t.title)
         .sort((a, b) => a.order - b.order);
+      roleTasksCache.set(cleanRole, { data: list, at: Date.now() });
+      return list;
     } catch {
       return [];
     }
   }
   const all = readLocalMap(LOCAL_ROLE_TASKS_KEY);
   const entry = all[cleanRole];
-  return (Array.isArray(entry?.tasks) ? entry.tasks : [])
+  const list = (Array.isArray(entry?.tasks) ? entry.tasks : [])
     .map((t, i) => normalizeRoleTaskItem(t, i))
     .filter((t) => t.title)
     .sort((a, b) => a.order - b.order);
+  roleTasksCache.set(cleanRole, { data: list, at: Date.now() });
+  return list;
 }
 
 export async function saveRoleTasks(roleId, tasksList, currentUser) {
@@ -121,12 +135,14 @@ export async function saveRoleTasks(roleId, tasksList, currentUser) {
       { ...payload, serverUpdatedAt: serverTimestamp() },
       { merge: true }
     );
+    roleTasksCache.set(cleanRole, { data: normalized, at: Date.now() });
     return normalized;
   }
 
   const all = readLocalMap(LOCAL_ROLE_TASKS_KEY);
   all[cleanRole] = payload;
   writeLocalMap(LOCAL_ROLE_TASKS_KEY, all);
+  roleTasksCache.set(cleanRole, { data: normalized, at: Date.now() });
   return normalized;
 }
 
@@ -185,6 +201,102 @@ export async function getDailyActivityPlansForUserDate({ date, roleId, uid }) {
   return map;
 }
 
+export const ROLE_EXTRA_FIELDS = {
+  cleaner: [
+    { key: 'workArea', label: 'Area / Ruangan Dibersihkan', type: 'text', placeholder: 'Contoh: Koridor Lt.2, Toilet IGD, Ruang Rawat A' },
+    { key: 'supplyStatus', label: 'Status Alat & Chemical', type: 'select', options: ['Cukup', 'Hampir Habis', 'Perlu Refill'] }
+  ],
+  asper: [
+    { key: 'workUnit', label: 'Ruangan / Unit Tugas', type: 'text', placeholder: 'Contoh: Rawat Inap Lt.4 / ICU' },
+    { key: 'nurseCoordination', label: 'Catatan Koordinasi Perawat', type: 'text', placeholder: 'Contoh: Serah terima pasien bed 1–6 lancar' }
+  ],
+  pramu_saji: [
+    { key: 'mealSessions', label: 'Sesi Distribusi Makanan', type: 'select', options: ['Pagi & Snack Pagi', 'Siang & Snack Sore', 'Sore / Malam', 'Semua Sesi'] },
+    { key: 'dietNote', label: 'Catatan Ketepatan Diet / Komplain', type: 'text', placeholder: 'Contoh: Semua diet sesuai etiket, tidak ada komplain' }
+  ],
+  porter: [
+    { key: 'serviceFocus', label: 'Fokus Layanan Pengantaran', type: 'select', options: ['Antar Pasien & Penunjang', 'Berkas & Sampel Lab', 'Logistik & Linen', 'Semua Layanan'] },
+    { key: 'routeNote', label: 'Kendala Jalur / Lift / Respon', type: 'text', placeholder: 'Contoh: Lift pasien B sempat antre 10 menit' }
+  ],
+  keamanan: [
+    { key: 'guardPost', label: 'Pos / Area Jaga', type: 'text', placeholder: 'Contoh: Pos Lobby Utama & IGD' },
+    { key: 'incidentNote', label: 'Log Insiden / Temuan Keamanan', type: 'text', placeholder: 'Contoh: Situasi kondusif, tidak ada insiden' }
+  ],
+  supervisor: [
+    { key: 'supervisionArea', label: 'Area Supervisi', type: 'text', placeholder: 'Contoh: Instalasi Rawat Inap & IGD' },
+    { key: 'supervisionNote', label: 'Catatan Evaluasi Shift', type: 'text', placeholder: 'Contoh: Seluruh tim hadir lengkap' }
+  ]
+};
+
+export function getRoleExtraFields(roleId) {
+  const clean = normalizeRosterRoleId(roleId);
+  return ROLE_EXTRA_FIELDS[clean] || [];
+}
+
+export async function compressEvidencePhoto(file, maxDim = 1024, quality = 0.72) {
+  if (!file) return null;
+  if (!String(file.type || '').startsWith('image/')) {
+    throw new Error('File bukti harus berupa gambar (JPG/PNG/WebP).');
+  }
+  const dataUrl = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Gagal membaca file gambar.'));
+    reader.readAsDataURL(file);
+  });
+
+  const img = await new Promise((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('Gambar tidak valid atau rusak.'));
+    el.src = dataUrl;
+  });
+
+  let { width, height } = img;
+  if (width > maxDim || height > maxDim) {
+    if (width >= height) {
+      height = Math.round((height * maxDim) / width);
+      width = maxDim;
+    } else {
+      width = Math.round((width * maxDim) / height);
+      height = maxDim;
+    }
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(img, 0, 0, width, height);
+  const compressed = canvas.toDataURL('image/jpeg', quality);
+  return {
+    base64: compressed,
+    name: String(file.name || 'bukti.jpg').slice(0, 120)
+  };
+}
+
+export function computePlanMetrics(plan) {
+  const items = Array.isArray(plan?.items) ? plan.items : [];
+  const totalTasks = items.length;
+  const totalPlannedQty = items.reduce((sum, it) => sum + Math.max(0, Number(it.plannedQty) || 0), 0);
+  const totalActualQty = items.reduce((sum, it) => sum + Math.max(0, Number(it.actualQty) || 0), 0);
+  const hasRealization =
+    plan?.status === 'draft_realization' ||
+    plan?.status === 'submitted' ||
+    plan?.status === 'approved' ||
+    plan?.status === 'revision' ||
+    totalActualQty > 0;
+  const achievementPct =
+    totalPlannedQty > 0 ? Math.min(200, Math.round((totalActualQty / totalPlannedQty) * 100)) : 0;
+  return {
+    totalTasks,
+    totalPlannedQty,
+    totalActualQty,
+    hasRealization,
+    achievementPct
+  };
+}
+
 export async function saveDailyActivityPlan(
   {
     date,
@@ -194,7 +306,12 @@ export async function saveDailyActivityPlan(
     shiftStart = '',
     shiftEnd = '',
     items = [],
-    note = ''
+    note = '',
+    realizationNote = '',
+    roleExtras = {},
+    photoBase64 = '',
+    photoName = '',
+    status = 'planned'
   },
   currentUser
 ) {
@@ -217,6 +334,7 @@ export async function saveDailyActivityPlan(
       unitLabel: String(it.unitLabel || 'kali').trim() || 'kali',
       category: it.category === 'Tambahan' ? 'Tambahan' : 'Rutin',
       plannedQty: Math.max(1, parseInt(it.plannedQty, 10) || 1),
+      actualQty: Math.max(0, parseInt(it.actualQty, 10) || 0),
       checked: true
     }))
     .filter((it) => it.title);
@@ -224,6 +342,21 @@ export async function saveDailyActivityPlan(
   if (normalizedItems.length === 0) {
     throw new Error('Pilih minimal 1 kegiatan rutin dengan qty minimal 1.');
   }
+
+  const validStatuses = ['planned', 'draft_realization', 'submitted'];
+  const cleanStatus = validStatuses.includes(status) ? status : 'planned';
+
+  const cleanExtras = {};
+  if (roleExtras && typeof roleExtras === 'object') {
+    for (const [k, v] of Object.entries(roleExtras)) {
+      cleanExtras[k] = String(v || '').trim().slice(0, 300);
+    }
+  }
+
+  const totalPlannedQty = normalizedItems.reduce((sum, it) => sum + (Number(it.plannedQty) || 0), 0);
+  const totalActualQty = normalizedItems.reduce((sum, it) => sum + (Number(it.actualQty) || 0), 0);
+  const achievementPct =
+    totalPlannedQty > 0 ? Math.min(200, Math.round((totalActualQty / totalPlannedQty) * 100)) : 0;
 
   const nowIso = new Date().toISOString();
   const payload = {
@@ -238,9 +371,17 @@ export async function saveDailyActivityPlan(
     userName: currentUser.displayName || currentUser.username || 'Petugas',
     items: normalizedItems,
     totalTasks: normalizedItems.length,
-    totalQty: normalizedItems.reduce((sum, it) => sum + (Number(it.plannedQty) || 0), 0),
+    totalQty: totalPlannedQty,
+    totalPlannedQty,
+    totalActualQty,
+    achievementPct,
     note: String(note || '').trim().slice(0, 500),
-    status: 'planned',
+    realizationNote: String(realizationNote || '').trim().slice(0, 600),
+    roleExtras: cleanExtras,
+    photoBase64: String(photoBase64 || ''),
+    photoName: String(photoName || '').slice(0, 120),
+    status: cleanStatus,
+    ...(cleanStatus === 'submitted' ? { submittedAt: nowIso } : {}),
     updatedAt: nowIso
   };
 
@@ -257,8 +398,106 @@ export async function saveDailyActivityPlan(
   const prev = all[docId] || {};
   all[docId] = {
     createdAt: prev.createdAt || nowIso,
+    ...prev,
     ...payload
   };
   writeLocalMap(LOCAL_DAILY_PLANS_KEY, all);
   return all[docId];
+}
+
+export async function verifyDailyActivityPlan(planId, { status, note = '' }, currentUser) {
+  if (!planId) throw new Error('ID laporan kegiatan tidak valid.');
+  if (!['approved', 'revision'].includes(status)) {
+    throw new Error('Status verifikasi harus approved atau revision.');
+  }
+  const nowIso = new Date().toISOString();
+  const patch = {
+    status,
+    verifiedByUid: currentUser?.uid || '',
+    verifiedByName: currentUser?.displayName || currentUser?.username || 'Verifikator',
+    verifiedByRole: currentUser?.role || '',
+    verifiedAt: nowIso,
+    verificationNote: String(note || '').trim().slice(0, 400),
+    updatedAt: nowIso
+  };
+
+  if (isFirebaseConfigured && db) {
+    await setDoc(
+      doc(db, 'daily_activity_plans', planId),
+      { ...patch, serverUpdatedAt: serverTimestamp() },
+      { merge: true }
+    );
+    return patch;
+  }
+
+  const all = readLocalMap(LOCAL_DAILY_PLANS_KEY);
+  if (all[planId]) {
+    all[planId] = { ...all[planId], ...patch };
+    writeLocalMap(LOCAL_DAILY_PLANS_KEY, all);
+  }
+  return patch;
+}
+
+export async function queryDailyActivityPlans({
+  date = '',
+  year = null,
+  month = null,
+  roleId = 'ALL',
+  uid = '',
+  status = 'ALL'
+} = {}) {
+  let rows = [];
+
+  if (isFirebaseConfigured && db) {
+    try {
+      let q;
+      if (date) {
+        q = query(collection(db, 'daily_activity_plans'), where('date', '==', date));
+      } else if (year && month) {
+        const mStr = String(month).padStart(2, '0');
+        const startISO = `${year}-${mStr}-01`;
+        const endISO = `${year}-${mStr}-31`;
+        q = query(
+          collection(db, 'daily_activity_plans'),
+          where('date', '>=', startISO),
+          where('date', '<=', endISO)
+        );
+      } else if (uid) {
+        q = query(collection(db, 'daily_activity_plans'), where('uid', '==', uid));
+      } else {
+        q = collection(db, 'daily_activity_plans');
+      }
+      const snap = await getDocs(q);
+      rows = snap.docs.map((d) => ({ planId: d.id, ...d.data() }));
+    } catch {
+      rows = [];
+    }
+  } else {
+    const all = readLocalMap(LOCAL_DAILY_PLANS_KEY);
+    rows = Object.entries(all).map(([id, data]) => ({ planId: id, ...data }));
+  }
+
+  return rows
+    .filter((r) => {
+      if (date && r.date !== date) return false;
+      if (!date && year && month) {
+        const prefix = `${year}-${String(month).padStart(2, '0')}`;
+        if (!String(r.date || '').startsWith(prefix)) return false;
+      }
+      if (roleId && roleId !== 'ALL' && r.roleId !== normalizeRosterRoleId(roleId)) return false;
+      if (uid && r.uid !== uid) return false;
+      if (status && status !== 'ALL' && r.status !== status) return false;
+      return true;
+    })
+    .sort((a, b) => {
+      const dateCmp = String(b.date || '').localeCompare(String(a.date || ''));
+      if (dateCmp !== 0) return dateCmp;
+      return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
+    });
+}
+
+export async function getUserRecentActivityPlans(uid, maxItems = 15) {
+  if (!uid) return [];
+  const all = await queryDailyActivityPlans({ uid });
+  return all.slice(0, maxItems);
 }

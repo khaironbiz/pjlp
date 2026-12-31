@@ -321,3 +321,52 @@ export function downloadAuditLogsCsv(logs, filename = 'audit-log-aktivitas.csv')
   }
   triggerCsvDownload(filename, rows);
 }
+
+export function downloadDailyPlansCsv(plans, filename = 'rekap-kegiatan-pjlp.csv') {
+  const statusMap = {
+    planned: 'Perencanaan',
+    draft_realization: 'Draft Realisasi',
+    submitted: 'Menunggu Verifikasi',
+    approved: 'Disetujui',
+    revision: 'Perlu Revisi'
+  };
+  const rows = [
+    [
+      'Tanggal',
+      'Shift',
+      'Role',
+      'Nama Petugas',
+      'Jumlah Kegiatan',
+      'Total Target Qty',
+      'Total Realisasi Qty',
+      'Capaian (%)',
+      'Status',
+      'Diverifikasi Oleh',
+      'Catatan Perencanaan',
+      'Catatan Realisasi',
+      'Catatan Verifikasi'
+    ]
+  ];
+  for (const p of plans || []) {
+    const items = Array.isArray(p.items) ? p.items : [];
+    const target = items.reduce((s, it) => s + (Number(it.plannedQty) || 0), 0);
+    const actual = items.reduce((s, it) => s + (Number(it.actualQty) || 0), 0);
+    const pct = target > 0 ? Math.min(200, Math.round((actual / target) * 100)) : 0;
+    rows.push([
+      p.date || '',
+      p.shiftLabel || p.shiftCode || '',
+      (p.roleId || '').toUpperCase(),
+      p.userName || '',
+      items.length,
+      target,
+      actual,
+      `${pct}%`,
+      statusMap[p.status] || p.status || '',
+      p.verifiedByName || '-',
+      p.note || '',
+      p.realizationNote || '',
+      p.verificationNote || ''
+    ]);
+  }
+  triggerCsvDownload(filename, rows);
+}
