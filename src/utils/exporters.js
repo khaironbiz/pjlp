@@ -252,6 +252,36 @@ export function downloadJsonBackup(payload, filename = 'backup-laporan-superviso
   URL.revokeObjectURL(url);
 }
 
+export function downloadUsersCsv(users, filename = 'daftar-users-pjlp.csv') {
+  const rows = [
+    ['Nama Lengkap', 'Username', 'Email', 'NIP', 'Jenis Kelamin', 'Role', 'Ruangan', 'Status']
+  ];
+  for (const u of users || []) {
+    const roles = Array.isArray(u.roles) && u.roles.length > 0 ? u.roles : u.role ? [u.role] : [];
+    const hasAllUnits = roles.includes('admin') || roles.includes('manajemen');
+    const status = u.isInvite
+      ? 'Menunggu Login Google'
+      : u.role === 'guest' || u.approvalStatus === 'pending'
+        ? 'Menunggu Validasi'
+        : u.approvalStatus === 'rejected'
+          ? 'Ditolak'
+          : u.active !== false
+            ? 'Aktif'
+            : 'Nonaktif';
+    rows.push([
+      u.displayName || '',
+      u.username || '',
+      u.email || '',
+      u.nip || '',
+      u.gender || '',
+      roles.join('; '),
+      hasAllUnits ? 'Semua Ruangan' : (u.units || []).join('; '),
+      status
+    ]);
+  }
+  triggerCsvDownload(filename, rows);
+}
+
 export function downloadYearlyRecapCsv(monthlyRows, year, unitLabel) {
   const rows = [
     [`REKAP TAHUNAN ${year} — ${unitLabel}`],

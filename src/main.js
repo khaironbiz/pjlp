@@ -1,8 +1,11 @@
 import './styles/main.css';
 import { isFirebaseConfigured } from './firebase.js';
 import {
+  DEFAULT_INSTITUTION_PROFILE,
   DEFAULT_SHIFT_SCHEDULES,
   getAnnouncement,
+  getHolidays,
+  getInstitutionProfile,
   getRoleShiftSchedules,
   getShiftSchedules,
   getShiftsForRole,
@@ -25,6 +28,7 @@ import {
   isFullAccessRole,
   isGuestUser,
   listActiveUsers,
+  listUsers,
   logout,
   normalizeUserRoles,
   saveActiveRole,
@@ -50,11 +54,15 @@ const state = {
   roles: [],
   users: [],
   announcement: { active: false, message: '', level: 'info' },
+  institutionProfile: { ...DEFAULT_INSTITUTION_PROFILE },
+  holidays: [],
+  pendingGuestCount: 0,
   shiftSchedules: DEFAULT_SHIFT_SCHEDULES,
   activeTab: 'history',
   historySubTab: 'reports',
   adminSubTab: 'monitoring',
   adminSubTabs: {
+    admin_dashboard: 'dashboard',
     admin_rooms: 'monitoring',
     admin_users: 'users',
     admin_data: 'shifts'
@@ -105,6 +113,9 @@ function showToast(message, type = 'success') {
 
 function getVisibleTabs(user) {
   const tabs = [];
+  if (canAccessAdminPanel(user)) {
+    tabs.push({ id: 'admin_dashboard', label: 'Dashboard' });
+  }
   if (canViewReportRecap(user)) {
     tabs.push({ id: 'history', label: 'Laporan' });
   }
@@ -114,20 +125,23 @@ function getVisibleTabs(user) {
   });
   if (canAccessAdminPanel(user)) {
     tabs.push({ id: 'admin_rooms', label: 'Master Ruangan' });
-    tabs.push({ id: 'admin_users', label: 'Master Users' });
+    tabs.push({ id: 'admin_users', label: 'Master Users', badge: state.pendingGuestCount });
     tabs.push({ id: 'admin_data', label: 'Master Data' });
   }
   return tabs;
 }
 
 function resolveAdminTarget(subTab) {
+  if (subTab === 'dashboard') {
+    return { tab: 'admin_dashboard', subTab: 'dashboard' };
+  }
   if (['monitoring', 'units', 'installations'].includes(subTab)) {
     return { tab: 'admin_rooms', subTab };
   }
   if (['users', 'tokens', 'roles', 'tasks'].includes(subTab)) {
     return { tab: 'admin_users', subTab };
   }
-  if (['shifts', 'audit', 'announcement', 'backup'].includes(subTab)) {
+  if (['shifts', 'audit', 'announcement', 'backup', 'institution', 'holidays'].includes(subTab)) {
     return { tab: 'admin_data', subTab };
   }
   if (subTab === 'system') {
@@ -143,10 +157,28 @@ function isTabAllowed(tabId, user) {
   if (tabId === 'history' || tabId === 'report') {
     return canViewReportRecap(user);
   }
-  if (tabId === 'admin' || tabId === 'admin_rooms' || tabId === 'admin_users' || tabId === 'admin_data') {
+  if (
+    tabId === 'admin' ||
+    tabId === 'admin_dashboard' ||
+    tabId === 'admin_rooms' ||
+    tabId === 'admin_users' ||
+    tabId === 'admin_data'
+  ) {
     return canAccessAdminPanel(user);
   }
   return tabId === 'roster';
+}
+
+function updateNavPendingBadge(count) {
+  state.pendingGuestCount = Math.max(0, Number(count) || 0);
+  const badge = document.getElementById('nav-pending-users-badge');
+  if (!badge) return;
+  if (state.pendingGuestCount > 0) {
+    badge.textContent = String(state.pendingGuestCount);
+    badge.classList.remove('hidden');
+  } else {
+    badge.classList.add('hidden');
+  }
 }
 
 function renderActiveView() {
@@ -164,7 +196,12 @@ function renderActiveView() {
         state.activeTab = resolved.tab;
         state.adminSubTabs[resolved.tab] = resolved.subTab;
         state.adminSubTab = resolved.subTab;
-      } else if (tabId === 'admin_rooms' || tabId === 'admin_users' || tabId === 'admin_data') {
+      } else if (
+        tabId === 'admin_dashboard' ||
+        tabId === 'admin_rooms' ||
+        tabId === 'admin_users' ||
+        tabId === 'admin_data'
+      ) {
         state.activeTab = tabId;
         if (options?.subTab) {
           state.adminSubTabs[tabId] = options.subTab;
@@ -177,7 +214,11 @@ function renderActiveView() {
         state.historySubTab = options.subTab;
       }
       if (
-        (tabId === 'admin' || tabId === 'admin_rooms' || tabId === 'admin_users' || tabId === 'admin_data') &&
+        (tabId === 'admin' ||
+          tabId === 'admin_dashboard' ||
+          tabId === 'admin_rooms' ||
+          tabId === 'admin_users' ||
+          tabId === 'admin_data') &&
         options?.roleId
       ) {
         state.adminShiftRoleId = options.roleId;
@@ -232,6 +273,15 @@ function renderActiveView() {
       state.announcement = ann;
       renderShell();
     },
+    onInstitutionUpdated: (prof) => {
+      state.institutionProfile = prof;
+    },
+    onHolidaysUpdated: (hols) => {
+      state.holidays = hols;
+    },
+    onPendingGuestCountChange: (count) => {
+      updateNavPendingBadge(count);
+    },
     onUnitsUpdated: (newUnits) => {
       state.units = newUnits;
       renderActiveView();
@@ -277,12 +327,15 @@ function renderActiveView() {
       renderRosterView(viewRoot, state, callbacks);
       break;
     case 'admin':
+    case 'admin_dashboard':
     case 'admin_rooms':
     case 'admin_users':
     case 'admin_data':
       if (canAccessAdminPanel(state.currentUser)) {
         const adminSection =
-          state.activeTab === 'admin_users' || state.activeTab === 'admin_data'
+          state.activeTab === 'admin_dashboard' ||
+          state.activeTab === 'admin_users' ||
+          state.activeTab === 'admin_data'
             ? state.activeTab
             : 'admin_rooms';
         renderAdminView(viewRoot, state, callbacks, adminSection);
@@ -420,6 +473,11 @@ function renderShell() {
                 }"
               >
                 ${escapeHtml(t.label)}
+                ${
+                  t.id === 'admin_users'
+                    ? `<span id="nav-pending-users-badge" class="${state.pendingGuestCount > 0 ? '' : 'hidden'} ml-1 inline-flex items-center justify-center rounded-full bg-amber-500 text-white text-[10px] font-bold px-1.5 py-0.2 min-w-[18px]">${state.pendingGuestCount}</span>`
+                    : ''
+                }
               </button>
             `
               )
@@ -503,20 +561,25 @@ async function initAuthenticatedApp(user) {
 
   appRoot.innerHTML = `<div class="min-h-screen flex items-center justify-center text-sm text-slate-500">Memuat konfigurasi ruangan...</div>`;
   try {
-    const [units, installations, roles, users, announcement, shiftSchedules] = await Promise.all([
-      getUnitConfigs(),
-      getInstallations().catch(() => []),
-      getRoles().catch(() => []),
-      listActiveUsers().catch(() => []),
-      getAnnouncement().catch(() => ({ active: false, message: '', level: 'info' })),
-      getShiftSchedules().catch(() => DEFAULT_SHIFT_SCHEDULES)
-    ]);
+    const [units, installations, roles, users, announcement, shiftSchedules, institutionProfile, holidays] =
+      await Promise.all([
+        getUnitConfigs(),
+        getInstallations().catch(() => []),
+        getRoles().catch(() => []),
+        listActiveUsers().catch(() => []),
+        getAnnouncement().catch(() => ({ active: false, message: '', level: 'info' })),
+        getShiftSchedules().catch(() => DEFAULT_SHIFT_SCHEDULES),
+        getInstitutionProfile().catch(() => ({ ...DEFAULT_INSTITUTION_PROFILE })),
+        getHolidays().catch(() => [])
+      ]);
     state.units = units;
     state.installations = installations;
     state.roles = roles;
     state.users = users;
     state.announcement = announcement;
     state.shiftSchedules = shiftSchedules;
+    state.institutionProfile = institutionProfile;
+    state.holidays = holidays;
   } catch (err) {
     console.error('Gagal memuat konfigurasi:', err);
     state.units = [];
@@ -525,6 +588,18 @@ async function initAuthenticatedApp(user) {
     state.users = [];
     state.announcement = { active: false, message: '', level: 'info' };
     state.shiftSchedules = DEFAULT_SHIFT_SCHEDULES;
+    state.institutionProfile = { ...DEFAULT_INSTITUTION_PROFILE };
+    state.holidays = [];
+  }
+
+  state.pendingGuestCount = 0;
+  if (canAccessAdminPanel(user)) {
+    listUsers()
+      .then((all) => {
+        const cnt = all.filter((u) => !u.isInvite && isGuestUser(u) && u.approvalStatus !== 'rejected').length;
+        updateNavPendingBadge(cnt);
+      })
+      .catch(() => {});
   }
 
   const activeUnits = state.units.filter((u) => u.active !== false);
@@ -537,7 +612,11 @@ async function initAuthenticatedApp(user) {
   } else {
     state.draftReport = null;
   }
-  state.activeTab = canViewReportRecap(user) ? 'history' : 'roster';
+  state.activeTab = canAccessAdminPanel(user)
+    ? 'admin_dashboard'
+    : canViewReportRecap(user)
+      ? 'history'
+      : 'roster';
   state.historySubTab = 'reports';
   renderShell();
   checkAndPromptTodayAttendance(user);

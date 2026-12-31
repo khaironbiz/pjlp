@@ -1,3 +1,4 @@
+import Swal from 'sweetalert2';
 import { DEFAULT_SDM_CATEGORIES } from '../data/defaultUnits.js';
 import { isFirebaseConfigured } from '../firebase.js';
 import {
@@ -8,6 +9,10 @@ import {
   getAuditLogs,
   getBackupRestoreHistory,
   getClientIpAddress,
+  getDefaultIndonesiaHolidays,
+  getExtraBackupCollections,
+  getHolidays,
+  getInstitutionProfile,
   getRoleShiftSchedules,
   getShiftSchedules,
   normalizeShiftCode,
@@ -15,6 +20,8 @@ import {
   recordBackupRestoreHistory,
   restoreSystemBackup,
   saveAnnouncement,
+  saveHolidays,
+  saveInstitutionProfile,
   saveRoleShiftSchedules
 } from '../services/adminService.js';
 import {
@@ -25,8 +32,10 @@ import {
   isGuestUser,
   listUsers,
   normalizeUserRoles,
-  saveUserProfile
+  saveUserProfile,
+  sendUserPasswordReset
 } from '../services/authService.js';
+import { getUserDocuments } from '../services/userDocumentService.js';
 import { renderTokenManagementSection } from './tokenManagementView.js';
 import { renderRoleTaskAdminSection } from './roleTaskAdminView.js';
 import {
@@ -60,7 +69,8 @@ import {
   copyToClipboard,
   downloadAuditLogsCsv,
   downloadJsonBackup,
-  downloadReportsListCsv
+  downloadReportsListCsv,
+  downloadUsersCsv
 } from '../utils/exporters.js';
 import { escapeHtml, formatDateID, getTodayISO } from '../utils/format.js';
 
@@ -89,6 +99,9 @@ function parseCsvLine(line) {
 }
 
 const ADMIN_SECTION_SUBTABS = {
+  admin_dashboard: [
+    { id: 'dashboard', label: 'Ringkasan Admin' }
+  ],
   admin_rooms: [
     { id: 'monitoring', label: 'Monitoring Harian' },
     { id: 'units', label: 'Master Ruangan' },
@@ -104,7 +117,9 @@ const ADMIN_SECTION_SUBTABS = {
     { id: 'shifts', label: 'Jam Jaga' },
     { id: 'audit', label: 'Audit Log' },
     { id: 'announcement', label: 'Pengumuman' },
-    { id: 'backup', label: 'Backup' }
+    { id: 'backup', label: 'Backup' },
+    { id: 'institution', label: 'Identitas Instansi' },
+    { id: 'holidays', label: 'Hari Libur' }
   ]
 };
 
@@ -147,6 +162,7 @@ export function renderAdminView(container, state, callbacks, section = 'admin_ro
     Object.fromEntries((state.installations || []).map((i) => [i.installationId, i]));
 
   function updatePendingBadge(count) {
+    callbacks.onPendingGuestCountChange?.(count);
     const badge = container.querySelector('#adm-pending-badge');
     if (!badge) return;
     if (count > 0) {
@@ -161,7 +177,9 @@ export function renderAdminView(container, state, callbacks, section = 'admin_ro
     const host = container.querySelector('#admin-subcontent');
     if (!host) return;
 
-    if (activeSubTab === 'monitoring') {
+    if (activeSubTab === 'dashboard') {
+      await renderAdminDashboardSection(host);
+    } else if (activeSubTab === 'monitoring') {
       await renderMonitoringSection(host);
     } else if (activeSubTab === 'installations') {
       renderInstallationsSection(host);
@@ -197,7 +215,201 @@ export function renderAdminView(container, state, callbacks, section = 'admin_ro
       await renderAnnouncementSection(host);
     } else if (activeSubTab === 'backup') {
       await renderBackupSection(host);
+    } else if (activeSubTab === 'institution') {
+      await renderInstitutionSection(host);
+    } else if (activeSubTab === 'holidays') {
+      await renderHolidaysSection(host);
     }
+  }
+
+  // ==================== 0. DASHBOARD RINGKAS ADMIN ====================
+  async function renderAdminDashboardSection(host) {
+    host.innerHTML = `<div class="card p-6 text-center text-sm text-slate-500">Memuat ringkasan dashboard admin...</div>`;
+    const todayISO = getTodayISO();
+    const [yStr, mStr] = todayISO.split('-');
+
+    const [allUsers, monthReports, todayRoster, backupHist, holidays] = await Promise.all([
+      listUsers().catch(() => []),
+      queryShiftReports({ unitId: 'ALL', year: Number(yStr), month: Number(mStr) }, currentUser).catch(() => []),
+      getRosterByDate(todayISO).catch(() => null),
+      getBackupRestoreHistory(20).catch(() => []),
+      getHolidays().catch(() => state.holidays || [])
+    ]);
+
+    const pendingGuests = allUsers.filter((u) => !u.isInvite && isGuestUser(u) && u.approvalStatus !== 'rejected');
+    const activeUsersCount = allUsers.filter((u) => !u.isInvite && !isGuestUser(u) && u.active !== false).length;
+    updatePendingBadge(pendingGuests.length);
+
+    const activeUnits = (state.units || []).filter((u) => u.active !== false);
+    const todayReports = monthReports.filter((r) => r.date === todayISO);
+    const uniqueReportKeys = new Set(todayReports.map((r) => `${r.unitId}_${r.shiftCode}`));
+    const expectedShifts = activeUnits.length * 3;
+    const compliancePct = expectedShifts > 0 ? Math.round((uniqueReportKeys.size / expectedShifts) * 100) : 0;
+
+    let scheduledSlots = 0;
+    let confirmedSlots = 0;
+    if (todayRoster?.shifts) {
+      for (const [code, rawSlots] of Object.entries(todayRoster.shifts)) {
+        const slots = normalizeShiftSlots(rawSlots);
+        scheduledSlots += slots.length;
+        const confMap = todayRoster.confirmations?.[code] || {};
+        for (const sl of slots) {
+          if (sl.uid && confMap[sl.uid]?.status === 'confirmed') confirmedSlots += 1;
+        }
+      }
+    }
+
+    const lastBackup = backupHist.find((b) => b.type === 'backup') || null;
+    const daysSinceBackup = lastBackup?.timestamp
+      ? Math.floor((Date.now() - new Date(lastBackup.timestamp).getTime()) / (1000 * 60 * 60 * 24))
+      : null;
+    const backupNeedAlert = daysSinceBackup === null || daysSinceBackup > 7;
+
+    const upcomingHolidays = holidays.filter((h) => h.date >= todayISO).slice(0, 5);
+    const todayHoliday = holidays.find((h) => h.date === todayISO) || null;
+
+    host.innerHTML = `
+      <div class="space-y-4">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h2 class="text-base sm:text-lg font-bold text-slate-800">Dashboard Ringkas Admin</h2>
+            <p class="text-xs text-slate-500">
+              ${escapeHtml(formatDateID(todayISO))}
+              ${todayHoliday ? ` • <span class="font-semibold text-rose-600">Hari Libur: ${escapeHtml(todayHoliday.name)}</span>` : ''}
+            </p>
+          </div>
+          <button type="button" id="dash-refresh-btn" class="btn-secondary touch-manipulation w-full sm:w-auto py-2 sm:py-1.5 text-xs">Muat Ulang Data</button>
+        </div>
+
+        ${
+          backupNeedAlert
+            ? `
+          <div class="rounded-xl border border-amber-300 bg-amber-50 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-900">
+            <div>
+              <strong>Pengingat Backup Berkala:</strong>
+              ${
+                daysSinceBackup === null
+                  ? 'Belum ada riwayat backup database. Disarankan melakukan backup JSON secara rutin.'
+                  : `Backup terakhir dilakukan <strong>${daysSinceBackup} hari yang lalu</strong>. Disarankan melakukan backup minimal 1x seminggu.`
+              }
+            </div>
+            <button type="button" id="dash-go-backup-banner" class="btn-primary touch-manipulation w-full sm:w-auto py-2 sm:py-1.5 text-xs shrink-0">Buka Backup →</button>
+          </div>
+        `
+            : ''
+        }
+
+        <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <button type="button" data-dash-nav="admin_users" data-dash-sub="tokens" class="dash-kpi-card card p-4 text-left hover:border-teal-400 transition-colors touch-manipulation">
+            <div class="text-[11px] font-semibold uppercase text-slate-500">Menunggu Validasi</div>
+            <div class="mt-1 flex items-baseline gap-2">
+              <span class="text-2xl font-extrabold ${pendingGuests.length > 0 ? 'text-amber-600' : 'text-teal-700'}">${pendingGuests.length}</span>
+              <span class="text-xs text-slate-500">pendaftar</span>
+            </div>
+            <div class="mt-1 text-[11px] text-teal-700 font-medium">Validasi di Master Users →</div>
+          </button>
+
+          <button type="button" data-dash-nav="admin_rooms" data-dash-sub="monitoring" class="dash-kpi-card card p-4 text-left hover:border-teal-400 transition-colors touch-manipulation">
+            <div class="text-[11px] font-semibold uppercase text-slate-500">Kepatuhan Laporan Hari Ini</div>
+            <div class="mt-1 flex items-baseline gap-2">
+              <span class="text-2xl font-extrabold text-teal-700">${compliancePct}%</span>
+              <span class="text-xs text-slate-500">${uniqueReportKeys.size}/${expectedShifts} shift</span>
+            </div>
+            <div class="mt-1 text-[11px] text-teal-700 font-medium">Lihat Monitoring Harian →</div>
+          </button>
+
+          <button type="button" data-dash-nav="roster" data-dash-sub="" class="dash-kpi-card card p-4 text-left hover:border-teal-400 transition-colors touch-manipulation">
+            <div class="text-[11px] font-semibold uppercase text-slate-500">Roster Supervisor Hari Ini</div>
+            <div class="mt-1 flex items-baseline gap-2">
+              <span class="text-2xl font-extrabold text-indigo-700">${scheduledSlots}</span>
+              <span class="text-xs text-slate-500">${confirmedSlots} konfirmasi hadir</span>
+            </div>
+            <div class="mt-1 text-[11px] text-teal-700 font-medium">Buka Roster Jaga →</div>
+          </button>
+
+          <button type="button" data-dash-nav="admin_data" data-dash-sub="backup" class="dash-kpi-card card p-4 text-left hover:border-teal-400 transition-colors touch-manipulation">
+            <div class="text-[11px] font-semibold uppercase text-slate-500">Status Backup Terakhir</div>
+            <div class="mt-1 text-sm font-bold ${backupNeedAlert ? 'text-amber-700' : 'text-emerald-700'}">
+              ${
+                lastBackup?.timestamp
+                  ? escapeHtml(new Date(lastBackup.timestamp).toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' }))
+                  : 'Belum Pernah'
+              }
+            </div>
+            <div class="mt-1 text-[11px] text-slate-500">
+              ${daysSinceBackup === null ? 'Segera lakukan backup' : daysSinceBackup === 0 ? 'Hari ini (Aman)' : `${daysSinceBackup} hari lalu`}
+            </div>
+          </button>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          <div class="card p-4 lg:col-span-7 space-y-3">
+            <h3 class="text-sm font-bold text-slate-800 border-b border-slate-100 pb-2">Ringkasan Sistem & Akses Cepat</h3>
+            <div class="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
+              <div class="rounded-xl bg-slate-50 border border-slate-200 p-3">
+                <div class="text-slate-500">User Aktif</div>
+                <div class="text-lg font-bold text-slate-800">${activeUsersCount}</div>
+              </div>
+              <div class="rounded-xl bg-slate-50 border border-slate-200 p-3">
+                <div class="text-slate-500">Ruangan Aktif</div>
+                <div class="text-lg font-bold text-slate-800">${activeUnits.length}</div>
+              </div>
+              <div class="rounded-xl bg-slate-50 border border-slate-200 p-3 col-span-2 sm:col-span-1">
+                <div class="text-slate-500">Instalasi Aktif</div>
+                <div class="text-lg font-bold text-slate-800">${(state.installations || []).filter((i) => i.active !== false).length}</div>
+              </div>
+            </div>
+            <div class="flex flex-wrap gap-2 pt-1">
+              <button type="button" data-dash-nav="admin_users" data-dash-sub="users" class="dash-kpi-card btn-secondary touch-manipulation text-xs py-2 px-3">Kelola Users</button>
+              <button type="button" data-dash-nav="admin_rooms" data-dash-sub="units" class="dash-kpi-card btn-secondary touch-manipulation text-xs py-2 px-3">Master Ruangan</button>
+              <button type="button" data-dash-nav="admin_data" data-dash-sub="shifts" class="dash-kpi-card btn-secondary touch-manipulation text-xs py-2 px-3">Atur Jam Jaga</button>
+              <button type="button" data-dash-nav="admin_data" data-dash-sub="institution" class="dash-kpi-card btn-secondary touch-manipulation text-xs py-2 px-3">Identitas Instansi</button>
+              <button type="button" data-dash-nav="admin_data" data-dash-sub="audit" class="dash-kpi-card btn-secondary touch-manipulation text-xs py-2 px-3">Audit Log</button>
+            </div>
+          </div>
+
+          <div class="card p-4 lg:col-span-5 space-y-3">
+            <div class="flex items-center justify-between border-b border-slate-100 pb-2">
+              <h3 class="text-sm font-bold text-slate-800">Hari Libur Terdekat</h3>
+              <button type="button" data-dash-nav="admin_data" data-dash-sub="holidays" class="dash-kpi-card text-xs font-semibold text-teal-700 hover:underline">Kelola →</button>
+            </div>
+            ${
+              upcomingHolidays.length === 0
+                ? `<div class="text-xs text-slate-500 py-4 text-center">Belum ada jadwal hari libur terdaftar.</div>`
+                : `
+              <div class="divide-y divide-slate-100 text-xs">
+                ${upcomingHolidays
+                  .map(
+                    (h) => `
+                  <div class="py-2 flex items-center justify-between gap-2">
+                    <div>
+                      <div class="font-semibold text-slate-800">${escapeHtml(h.name)}</div>
+                      <div class="text-[11px] text-slate-500">${escapeHtml(formatDateID(h.date))}</div>
+                    </div>
+                    <span class="badge-red shrink-0">${h.type === 'cuti_bersama' ? 'Cuti Bersama' : h.type === 'instansi' ? 'Instansi' : 'Nasional'}</span>
+                  </div>
+                `
+                  )
+                  .join('')}
+              </div>
+            `
+            }
+          </div>
+        </div>
+      </div>
+    `;
+
+    host.querySelector('#dash-refresh-btn')?.addEventListener('click', () => renderAdminDashboardSection(host));
+    host.querySelector('#dash-go-backup-banner')?.addEventListener('click', () => {
+      callbacks.onNavigate('admin_data', { subTab: 'backup' });
+    });
+    host.querySelectorAll('.dash-kpi-card').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nav = btn.dataset.dashNav;
+        const sub = btn.dataset.dashSub;
+        callbacks.onNavigate(nav, sub ? { subTab: sub } : {});
+      });
+    });
   }
 
   // ==================== 1. MONITORING HARIAN ====================
@@ -984,18 +1196,117 @@ export function renderAdminView(container, state, callbacks, section = 'admin_ro
                 Ruangan: ${hasAllUnitRole ? 'Semua Ruangan' : (u.units || []).join(', ') || '-'}
               </div>
             </div>
-            <div class="flex items-center gap-1.5 shrink-0">
-              <button type="button" class="btn-secondary text-xs px-2.5 py-1 edit-user-btn" data-uid="${escapeHtml(u.uid)}">Edit</button>
+            <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+              ${
+                !u.isInvite && u.uid
+                  ? `<button type="button" class="btn-secondary touch-manipulation text-xs px-2.5 py-1.5 sm:py-1 view-user-docs-btn" data-uid="${escapeHtml(u.uid)}" title="Lihat berkas KTP & NPWP">Berkas</button>`
+                  : ''
+              }
+              ${
+                u.email && !u.isInvite
+                  ? `<button type="button" class="btn-secondary touch-manipulation text-xs px-2.5 py-1.5 sm:py-1 reset-user-pw-btn" data-uid="${escapeHtml(u.uid)}" title="Kirim email reset password">Reset PW</button>`
+                  : ''
+              }
+              <button type="button" class="btn-secondary touch-manipulation text-xs px-2.5 py-1.5 sm:py-1 edit-user-btn" data-uid="${escapeHtml(u.uid)}">Edit</button>
               ${
                 isSelf
                   ? ''
-                  : `<button type="button" class="btn-danger text-xs px-2.5 py-1 delete-user-btn" data-uid="${escapeHtml(u.uid)}">Hapus</button>`
+                  : `<button type="button" class="btn-danger touch-manipulation text-xs px-2.5 py-1.5 sm:py-1 delete-user-btn" data-uid="${escapeHtml(u.uid)}">Hapus</button>`
               }
             </div>
           </div>
         `;
       })
       .join('');
+
+    listWrap.querySelectorAll('.view-user-docs-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const target = usersList.find((u) => u.uid === btn.dataset.uid);
+        if (!target) return;
+        const label = target.displayName || target.username || target.email;
+        btn.disabled = true;
+        try {
+          const docData = await getUserDocuments(target.uid);
+          const ktp = docData?.ktp;
+          const npwp = docData?.npwp;
+          await Swal.fire({
+            title: `Berkas: ${label}`,
+            width: '620px',
+            confirmButtonText: 'Tutup',
+            confirmButtonColor: '#0d9488',
+            customClass: {
+              popup: 'w-[94vw] max-w-xl rounded-2xl',
+              confirmButton: 'w-full sm:w-auto py-2.5 touch-manipulation'
+            },
+            html: `
+              <div class="text-left space-y-3 text-xs">
+                <div class="rounded-xl border border-slate-200 p-3 space-y-2">
+                  <div class="flex items-center justify-between">
+                    <span class="font-bold text-slate-800">1. File KTP</span>
+                    <span class="${ktp?.base64 ? 'badge-green' : 'badge-slate'}">${ktp?.base64 ? 'Tersedia' : 'Belum diunggah'}</span>
+                  </div>
+                  ${
+                    ktp?.base64
+                      ? `
+                        <img src="${escapeHtml(ktp.base64)}" alt="KTP ${escapeHtml(label)}" class="w-full max-h-60 object-contain rounded-lg border border-slate-200 bg-slate-50" />
+                        <div class="text-[11px] text-slate-500">
+                          ${escapeHtml(ktp.originalName || 'ktp.jpg')}${ktp.updatedAt ? ` • Diperbarui: ${escapeHtml(new Date(ktp.updatedAt).toLocaleString('id-ID'))}` : ''}
+                        </div>
+                      `
+                      : `<div class="text-slate-500">Pengguna belum mengunggah foto KTP.</div>`
+                  }
+                </div>
+                <div class="rounded-xl border border-slate-200 p-3 space-y-2">
+                  <div class="flex items-center justify-between">
+                    <span class="font-bold text-slate-800">2. NPWP</span>
+                    <span class="${npwp?.number || npwp?.base64 ? 'badge-green' : 'badge-slate'}">${npwp?.number || npwp?.base64 ? 'Tersedia' : 'Belum diisi'}</span>
+                  </div>
+                  <div class="text-slate-700">Nomor NPWP: <strong class="font-mono">${escapeHtml(npwp?.number || '-')}</strong></div>
+                  ${
+                    npwp?.base64
+                      ? `<img src="${escapeHtml(npwp.base64)}" alt="NPWP ${escapeHtml(label)}" class="w-full max-h-60 object-contain rounded-lg border border-slate-200 bg-slate-50" />`
+                      : `<div class="text-slate-500">Foto/scan kartu NPWP belum diunggah.</div>`
+                  }
+                </div>
+              </div>
+            `
+          });
+        } catch (err) {
+          callbacks.onToast(err?.message || 'Gagal memuat berkas pengguna.', 'error');
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    });
+
+    listWrap.querySelectorAll('.reset-user-pw-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const target = usersList.find((u) => u.uid === btn.dataset.uid);
+        if (!target?.email) return;
+        const label = target.displayName || target.username || target.email;
+        const okReset = await confirmDialog({
+          title: 'Kirim Email Reset Password?',
+          text: `Kirim tautan reset password ke ${target.email} (${label})?`,
+          confirmText: 'Ya, Kirim Email',
+          icon: 'question'
+        });
+        if (!okReset) return;
+        try {
+          const res = await sendUserPasswordReset(target.email);
+          await recordAuditLog(
+            { action: 'SEND_PASSWORD_RESET', target: target.email, detail: label },
+            currentUser
+          );
+          if (res.mode === 'firebase') {
+            callbacks.onToast(`Email reset password terkirim ke ${target.email}.`, 'success');
+          } else {
+            callbacks.onToast(`Mode lokal: gunakan Edit User untuk mengubah akses ${target.email}.`, 'warning');
+          }
+        } catch (err) {
+          callbacks.onToast(err?.message || 'Gagal mengirim email reset password.', 'error');
+        }
+      });
+    });
 
     listWrap.querySelectorAll('.edit-user-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1162,8 +1473,11 @@ export function renderAdminView(container, state, callbacks, section = 'admin_ro
         <!-- Daftar User dengan Search & Filter -->
         <div class="card p-4 lg:col-span-7 space-y-3 h-fit">
           <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
-            <h3 class="text-sm font-bold text-slate-800">Daftar Pengguna</h3>
-            <span id="users-filtered-count" class="badge-slate">0 / 0</span>
+            <div class="flex items-center gap-2">
+              <h3 class="text-sm font-bold text-slate-800">Daftar Pengguna</h3>
+              <span id="users-filtered-count" class="badge-slate">0 / 0</span>
+            </div>
+            <button type="button" id="btn-export-users-csv" class="btn-secondary touch-manipulation text-xs px-3 py-1.5 sm:py-1">Unduh CSV</button>
           </div>
 
           <div class="grid grid-cols-1 sm:grid-cols-12 gap-2">
@@ -1199,6 +1513,11 @@ export function renderAdminView(container, state, callbacks, section = 'admin_ro
     host.querySelector('#usr-filter-status')?.addEventListener('change', (e) => {
       userFilter.status = e.target.value;
       renderUsersListDom(host);
+    });
+    host.querySelector('#btn-export-users-csv')?.addEventListener('click', () => {
+      const filtered = getFilteredUsers();
+      downloadUsersCsv(filtered, `daftar-users-pjlp_${getTodayISO()}.csv`);
+      callbacks.onToast(`${filtered.length} data pengguna berhasil diunduh (CSV).`, 'success');
     });
 
     host.querySelector('#btn-units-all')?.addEventListener('click', () => {
@@ -2214,6 +2533,25 @@ export function renderAdminView(container, state, callbacks, section = 'admin_ro
       }
     }
 
+    function renderBackupReminderBanner() {
+      const banner = host.querySelector('#backup-reminder-banner');
+      if (!banner) return;
+      const lastBackup = historyItems.find((item) => item.type === 'backup');
+      if (!lastBackup?.timestamp) {
+        banner.className = 'rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900';
+        banner.innerHTML = `<strong>Pengingat Backup Berkala:</strong> Belum ada riwayat backup database. Disarankan mengunduh Backup Lengkap (JSON) secara rutin minimal 1x seminggu.`;
+        return;
+      }
+      const daysAgo = Math.floor((Date.now() - new Date(lastBackup.timestamp).getTime()) / (1000 * 60 * 60 * 24));
+      if (daysAgo > 7) {
+        banner.className = 'rounded-xl border border-rose-300 bg-rose-50 p-3 text-xs text-rose-900';
+        banner.innerHTML = `<strong>Pengingat Backup Berkala:</strong> Backup terakhir dilakukan <strong>${daysAgo} hari yang lalu</strong> (${escapeHtml(formatBackupDateTime(lastBackup.timestamp))} oleh ${escapeHtml(lastBackup.actorName || '-')}). Segera lakukan backup terbaru.`;
+      } else {
+        banner.className = 'rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900';
+        banner.innerHTML = `<strong>Status Backup Aman:</strong> Backup terakhir dilakukan ${daysAgo === 0 ? 'hari ini' : `${daysAgo} hari yang lalu`} (${escapeHtml(formatBackupDateTime(lastBackup.timestamp))} oleh ${escapeHtml(lastBackup.actorName || '-')}).`;
+      }
+    }
+
     async function loadBackupHistory() {
       const mobileList = host.querySelector('#backup-history-mobile');
       const tbody = host.querySelector('#backup-history-tbody');
@@ -2224,15 +2562,20 @@ export function renderAdminView(container, state, callbacks, section = 'admin_ro
         tbody.innerHTML = `<tr><td colspan="5" class="py-4 text-center text-slate-500">Memuat riwayat backup & restore...</td></tr>`;
       }
       historyItems = await getBackupRestoreHistory(100).catch(() => []);
+      renderBackupReminderBanner();
       renderHistoryDom();
     }
 
     host.innerHTML = `
       <div class="space-y-4">
+        <div id="backup-reminder-banner" class="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
+          Memeriksa status backup terakhir...
+        </div>
+
         <div class="card p-4 space-y-3 max-w-xl">
           <h3 class="text-sm font-bold text-slate-800 border-b border-slate-100 pb-2">Backup & Restore Database</h3>
           <p class="text-xs text-slate-500">
-            Unduh salinan lengkap (laporan, ruangan, user, roster jaga, jam jaga, pengumuman & audit log) atau pulihkan data dari file backup JSON.
+            Unduh salinan lengkap (laporan, ruangan, instalasi, user, role, uraian tugas, kegiatan harian, token registrasi, roster jaga, jam jaga, identitas instansi, hari libur, pengumuman & audit log) atau pulihkan data dari file backup JSON.
           </p>
           <div class="space-y-2 pt-1">
             <button type="button" id="btn-backup-json" class="btn-primary touch-manipulation w-full py-2.5 sm:py-2 text-xs sm:text-sm">Unduh Backup Lengkap (JSON)</button>
@@ -2293,19 +2636,33 @@ export function renderAdminView(container, state, callbacks, section = 'admin_ro
       btn.disabled = true;
       btn.textContent = 'Menyiapkan Backup...';
       try {
-        const [allReports, allUsers, allRosters, latestScheds, latestRoleScheds, latestAnn, latestLogs, clientIp] =
-          await Promise.all([
-            queryShiftReports({ unitId: 'ALL' }, currentUser),
-            listUsers(),
-            getAllRosters(),
-            getShiftSchedules(),
-            getRoleShiftSchedules(),
-            getAnnouncement(),
-            getAuditLogs(500).catch(() => []),
-            getClientIpAddress()
-          ]);
+        const [
+          allReports,
+          allUsers,
+          allRosters,
+          latestScheds,
+          latestRoleScheds,
+          latestAnn,
+          latestInstProfile,
+          latestHolidays,
+          extraCols,
+          latestLogs,
+          clientIp
+        ] = await Promise.all([
+          queryShiftReports({ unitId: 'ALL' }, currentUser),
+          listUsers(),
+          getAllRosters(),
+          getShiftSchedules(),
+          getRoleShiftSchedules(),
+          getAnnouncement(),
+          getInstitutionProfile(),
+          getHolidays(),
+          getExtraBackupCollections(),
+          getAuditLogs(500).catch(() => []),
+          getClientIpAddress()
+        ]);
         const payload = {
-          version: 5,
+          version: 6,
           exportedAt: new Date().toISOString(),
           exportedBy: currentUser.displayName || currentUser.username,
           roles: state.roles || [],
@@ -2314,15 +2671,20 @@ export function renderAdminView(container, state, callbacks, section = 'admin_ro
           users: allUsers,
           shift_reports: allReports,
           shift_rosters: allRosters,
+          role_tasks: extraCols.role_tasks || [],
+          daily_activity_plans: extraCols.daily_activity_plans || [],
+          registration_tokens: extraCols.registration_tokens || [],
           app_settings: {
             shift_schedules: latestScheds,
             role_shift_schedules: latestRoleScheds,
-            announcement: latestAnn
+            announcement: latestAnn,
+            institution_profile: latestInstProfile,
+            holidays: latestHolidays
           },
           audit_logs: latestLogs
         };
         const fileName = `backup-pjlp_${getTodayISO()}.json`;
-        const detailText = `${fileName} (${allReports.length} laporan, ${allUsers.length} user, ${Object.keys(allRosters).length} roster)`;
+        const detailText = `${fileName} (${allReports.length} laporan, ${allUsers.length} user, ${Object.keys(allRosters).length} roster, ${(extraCols.role_tasks || []).length} uraian tugas, ${(extraCols.daily_activity_plans || []).length} kegiatan)`;
         downloadJsonBackup(payload, fileName);
         await Promise.all([
           recordAuditLog(
@@ -2380,6 +2742,9 @@ export function renderAdminView(container, state, callbacks, section = 'admin_ro
           ? parsed.shift_rosters.length
           : Object.keys(parsed.shift_rosters).length
         : 0;
+      const cntRoleTasks = Array.isArray(parsed.role_tasks) ? parsed.role_tasks.length : 0;
+      const cntDailyPlans = Array.isArray(parsed.daily_activity_plans) ? parsed.daily_activity_plans.length : 0;
+      const cntTokens = Array.isArray(parsed.registration_tokens) ? parsed.registration_tokens.length : 0;
 
       const okRestore = await confirmDialog({
         title: 'Pulihkan Data Backup?',
@@ -2387,12 +2752,10 @@ export function renderAdminView(container, state, callbacks, section = 'admin_ro
           <div class="text-left text-sm space-y-1.5">
             <p>Pulihkan data dari <strong>${escapeHtml(file.name)}</strong>?</p>
             <ul class="list-disc pl-5 text-xs text-slate-600 space-y-0.5">
-              <li>${cntRoles} role</li>
-              <li>${cntInsts} instalasi</li>
-              <li>${cntUnits} ruangan</li>
-              <li>${cntReports} laporan shift</li>
-              <li>${cntRosters} tanggal roster</li>
-              <li>Pengaturan jam jaga &amp; pengumuman (jika ada)</li>
+              <li>${cntRoles} role, ${cntInsts} instalasi, ${cntUnits} ruangan</li>
+              <li>${cntReports} laporan shift, ${cntRosters} tanggal roster</li>
+              <li>${cntRoleTasks} uraian tugas, ${cntDailyPlans} rencana kegiatan, ${cntTokens} token registrasi</li>
+              <li>Pengaturan jam jaga, identitas instansi, hari libur &amp; pengumuman (jika ada)</li>
             </ul>
             <p class="text-xs text-slate-500 pt-1">Data dengan ID sama akan digabung/diperbarui (merge).</p>
           </div>
@@ -2419,7 +2782,7 @@ export function renderAdminView(container, state, callbacks, section = 'admin_ro
           }),
           getClientIpAddress()
         ]);
-        const detailText = `${file.name} (${sum.roles} role, ${sum.installations} instalasi, ${sum.units} ruangan, ${sum.reports} laporan, ${sum.rosters} roster, ${sum.settings} pengaturan)`;
+        const detailText = `${file.name} (${sum.roles} role, ${sum.installations} instalasi, ${sum.units} ruangan, ${sum.reports} laporan, ${sum.rosters} roster, ${sum.roleTasks || 0} tugas, ${sum.dailyPlans || 0} kegiatan, ${sum.tokens || 0} token, ${sum.settings} pengaturan)`;
         await Promise.all([
           recordAuditLog(
             {
@@ -2446,11 +2809,17 @@ export function renderAdminView(container, state, callbacks, section = 'admin_ro
           callbacks.onRefreshInstallations?.(),
           callbacks.onRefreshUnits?.()
         ]);
-        const latestAnn = await getAnnouncement().catch(() => null);
+        const [latestAnn, latestProfile, latestHols] = await Promise.all([
+          getAnnouncement().catch(() => null),
+          getInstitutionProfile().catch(() => null),
+          getHolidays().catch(() => null)
+        ]);
         if (latestAnn) callbacks.onAnnouncementUpdated?.(latestAnn);
+        if (latestProfile) callbacks.onInstitutionUpdated?.(latestProfile);
+        if (latestHols) callbacks.onHolidaysUpdated?.(latestHols);
 
         resultBox.className = 'text-xs rounded-lg p-2.5 bg-emerald-50 text-emerald-800 border border-emerald-200';
-        resultBox.textContent = `Restore selesai: ${sum.roles} role, ${sum.installations} instalasi, ${sum.units} ruangan, ${sum.reports} laporan, ${sum.rosters} roster, ${sum.settings} pengaturan dipulihkan.`;
+        resultBox.textContent = `Restore selesai: ${sum.roles} role, ${sum.installations} instalasi, ${sum.units} ruangan, ${sum.reports} laporan, ${sum.rosters} roster, ${sum.roleTasks || 0} uraian tugas, ${sum.dailyPlans || 0} kegiatan, ${sum.tokens || 0} token, ${sum.settings} pengaturan dipulihkan.`;
         callbacks.onToast('Restore backup JSON berhasil.', 'success');
         await loadBackupHistory();
       } catch (err) {
@@ -2506,30 +2875,266 @@ export function renderAdminView(container, state, callbacks, section = 'admin_ro
     await loadBackupHistory();
   }
 
+  // ==================== 8. MASTER DATA: IDENTITAS INSTANSI & KOP CETAK ====================
+  async function renderInstitutionSection(host) {
+    host.innerHTML = `<div class="card p-6 text-center text-sm text-slate-500">Memuat identitas instansi...</div>`;
+    const prof = await getInstitutionProfile();
+
+    host.innerHTML = `
+      <div class="card p-4 space-y-3 max-w-2xl">
+        <div class="border-b border-slate-100 pb-2">
+          <h3 class="text-sm font-bold text-slate-800">Identitas Instansi & Kop Cetak Laporan</h3>
+          <p class="text-xs text-slate-500">Digunakan sebagai kop header, penandatangan, dan catatan kaki pada halaman Pratinjau Cetak / PDF laporan.</p>
+        </div>
+        <form id="institution-form" class="space-y-3">
+          <div>
+            <label class="label-field">Nama Instansi / Rumah Sakit</label>
+            <input id="inst-prof-name" type="text" required class="input-field" placeholder="Contoh: Rumah Sakit Pusat Otak Nasional" value="${escapeHtml(prof.institutionName || '')}" />
+          </div>
+          <div>
+            <label class="label-field">Sub-Judul / Unit Kerja</label>
+            <input id="inst-prof-sub" type="text" class="input-field" placeholder="Contoh: Sistem Pelaporan Operasional Multi-Ruangan PJLP" value="${escapeHtml(prof.unitSubtitle || '')}" />
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="label-field">Alamat Instansi</label>
+              <input id="inst-prof-addr" type="text" class="input-field" placeholder="Jl. MT Haryono Kav. 11, Jakarta Timur" value="${escapeHtml(prof.address || '')}" />
+            </div>
+            <div>
+              <label class="label-field">Telepon / Email</label>
+              <input id="inst-prof-contact" type="text" class="input-field" placeholder="(021) 29373377 / info@rspon.go.id" value="${escapeHtml(prof.contact || '')}" />
+            </div>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label class="label-field">Jabatan Penandatangan</label>
+              <input id="inst-prof-sig-title" type="text" class="input-field" placeholder="Koordinator / Ka.Ru" value="${escapeHtml(prof.signatoryTitle || '')}" />
+            </div>
+            <div>
+              <label class="label-field">Nama Pejabat Default</label>
+              <input id="inst-prof-sig-name" type="text" class="input-field" placeholder="Opsional" value="${escapeHtml(prof.signatoryName || '')}" />
+            </div>
+            <div>
+              <label class="label-field">NIP Pejabat Default</label>
+              <input id="inst-prof-sig-nip" type="text" class="input-field" placeholder="Opsional" value="${escapeHtml(prof.signatoryNip || '')}" />
+            </div>
+          </div>
+          <div>
+            <label class="label-field">Catatan Footer Cetak (Opsional)</label>
+            <input id="inst-prof-footer" type="text" class="input-field" placeholder="Contoh: Dokumen ini dicetak dari Sistem Manajemen Kinerja PJLP" value="${escapeHtml(prof.printFooterNote || '')}" />
+          </div>
+          <button type="submit" class="btn-primary touch-manipulation w-full sm:w-auto py-2.5 sm:py-2 text-xs sm:text-sm">Simpan Identitas Instansi</button>
+        </form>
+      </div>
+    `;
+
+    host.querySelector('#institution-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try {
+        const saved = await saveInstitutionProfile(
+          {
+            institutionName: host.querySelector('#inst-prof-name').value,
+            unitSubtitle: host.querySelector('#inst-prof-sub').value,
+            address: host.querySelector('#inst-prof-addr').value,
+            contact: host.querySelector('#inst-prof-contact').value,
+            signatoryTitle: host.querySelector('#inst-prof-sig-title').value,
+            signatoryName: host.querySelector('#inst-prof-sig-name').value,
+            signatoryNip: host.querySelector('#inst-prof-sig-nip').value,
+            printFooterNote: host.querySelector('#inst-prof-footer').value
+          },
+          currentUser
+        );
+        await recordAuditLog(
+          { action: 'UPDATE_INSTITUTION_PROFILE', target: 'institution_profile', detail: saved.institutionName },
+          currentUser
+        );
+        callbacks.onInstitutionUpdated?.(saved);
+        callbacks.onToast('Identitas instansi & kop cetak berhasil disimpan.', 'success');
+      } catch (err) {
+        callbacks.onToast(err?.message || 'Gagal menyimpan identitas instansi.', 'error');
+      }
+    });
+  }
+
+  // ==================== 9. MASTER DATA: HARI LIBUR / TANGGAL MERAH ====================
+  async function renderHolidaysSection(host) {
+    host.innerHTML = `<div class="card p-6 text-center text-sm text-slate-500">Memuat daftar hari libur...</div>`;
+    let holidaysList = await getHolidays();
+    let filterYear = String(new Date().getFullYear());
+
+    function renderHolidaysDom() {
+      const years = [...new Set([String(new Date().getFullYear()), ...holidaysList.map((h) => h.date.slice(0, 4))])].sort();
+      const filtered = filterYear === 'ALL' ? holidaysList : holidaysList.filter((h) => h.date.startsWith(filterYear));
+
+      host.innerHTML = `
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          <div class="card p-4 lg:col-span-5 space-y-3 h-fit">
+            <h3 class="text-sm font-bold text-slate-800 border-b border-slate-100 pb-2">Tambah Hari Libur / Tanggal Merah</h3>
+            <form id="holiday-form" class="space-y-3">
+              <div>
+                <label class="label-field">Tanggal</label>
+                <input id="hol-date" type="date" required class="input-field" value="${escapeHtml(getTodayISO())}" />
+              </div>
+              <div>
+                <label class="label-field">Nama Hari Libur</label>
+                <input id="hol-name" type="text" required class="input-field" placeholder="Contoh: Hari Raya Idul Fitri" />
+              </div>
+              <div>
+                <label class="label-field">Jenis</label>
+                <select id="hol-type" class="input-field">
+                  <option value="nasional">Libur Nasional</option>
+                  <option value="cuti_bersama">Cuti Bersama</option>
+                  <option value="instansi">Libur Instansi</option>
+                </select>
+              </div>
+              <button type="submit" class="btn-primary touch-manipulation w-full py-2.5 sm:py-2 text-xs sm:text-sm">Simpan Hari Libur</button>
+            </form>
+            <div class="border-t border-slate-100 pt-2.5">
+              <button type="button" id="btn-seed-holidays" class="btn-secondary touch-manipulation w-full py-2 text-xs">
+                + Isi Libur Nasional Tetap (${escapeHtml(filterYear === 'ALL' ? String(new Date().getFullYear()) : filterYear)})
+              </button>
+            </div>
+          </div>
+
+          <div class="card p-4 lg:col-span-7 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
+              <div class="flex items-center gap-2">
+                <h3 class="text-sm font-bold text-slate-800">Daftar Hari Libur</h3>
+                <span class="badge-slate">${filtered.length}</span>
+              </div>
+              <select id="hol-year-filter" class="input-field py-1.5 sm:py-1 text-base sm:text-xs w-32">
+                <option value="ALL" ${filterYear === 'ALL' ? 'selected' : ''}>Semua Tahun</option>
+                ${years.map((y) => `<option value="${y}" ${filterYear === y ? 'selected' : ''}>${y}</option>`).join('')}
+              </select>
+            </div>
+            ${
+              filtered.length === 0
+                ? `<div class="py-6 text-center text-xs text-slate-500">Belum ada hari libur untuk tahun ini.</div>`
+                : `
+              <div class="divide-y divide-slate-100">
+                ${filtered
+                  .map(
+                    (h) => `
+                  <div class="py-2.5 flex items-center justify-between gap-2">
+                    <div class="min-w-0">
+                      <div class="text-xs sm:text-sm font-semibold text-slate-800">${escapeHtml(h.name)}</div>
+                      <div class="text-xs text-slate-500 flex items-center gap-2">
+                        <span>${escapeHtml(formatDateID(h.date))}</span>
+                        <span class="badge-red text-[10px]">${h.type === 'cuti_bersama' ? 'Cuti Bersama' : h.type === 'instansi' ? 'Instansi' : 'Nasional'}</span>
+                      </div>
+                    </div>
+                    <button type="button" class="btn-danger touch-manipulation text-xs px-2.5 py-1.5 sm:py-1 del-hol-btn shrink-0" data-date="${escapeHtml(h.date)}">Hapus</button>
+                  </div>
+                `
+                  )
+                  .join('')}
+              </div>
+            `
+            }
+          </div>
+        </div>
+      `;
+
+      host.querySelector('#hol-year-filter')?.addEventListener('change', (e) => {
+        filterYear = e.target.value;
+        renderHolidaysDom();
+      });
+
+      host.querySelector('#holiday-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const date = host.querySelector('#hol-date').value;
+        const name = host.querySelector('#hol-name').value.trim();
+        const type = host.querySelector('#hol-type').value;
+        if (!date || !name) return;
+        try {
+          const next = [...holidaysList.filter((h) => h.date !== date), { date, name, type }];
+          holidaysList = await saveHolidays(next, currentUser);
+          await recordAuditLog({ action: 'SAVE_HOLIDAY', target: date, detail: name }, currentUser);
+          callbacks.onHolidaysUpdated?.(holidaysList);
+          callbacks.onToast(`Hari libur "${name}" berhasil disimpan.`, 'success');
+          renderHolidaysDom();
+        } catch (err) {
+          callbacks.onToast(err?.message || 'Gagal menyimpan hari libur.', 'error');
+        }
+      });
+
+      host.querySelector('#btn-seed-holidays')?.addEventListener('click', async () => {
+        const y = filterYear === 'ALL' ? new Date().getFullYear() : Number(filterYear);
+        try {
+          const defaults = getDefaultIndonesiaHolidays(y);
+          const merged = [...holidaysList];
+          for (const d of defaults) {
+            if (!merged.some((x) => x.date === d.date)) merged.push(d);
+          }
+          holidaysList = await saveHolidays(merged, currentUser);
+          await recordAuditLog({ action: 'SEED_HOLIDAYS', target: String(y), detail: `${defaults.length} libur tetap` }, currentUser);
+          callbacks.onHolidaysUpdated?.(holidaysList);
+          callbacks.onToast(`Libur nasional tetap tahun ${y} berhasil ditambahkan.`, 'success');
+          renderHolidaysDom();
+        } catch (err) {
+          callbacks.onToast(err?.message || 'Gagal mengisi libur nasional.', 'error');
+        }
+      });
+
+      host.querySelectorAll('.del-hol-btn').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const targetDate = btn.dataset.date;
+          const target = holidaysList.find((h) => h.date === targetDate);
+          if (!target) return;
+          const ok = await confirmDialog({
+            title: 'Hapus Hari Libur?',
+            text: `Hapus "${target.name}" (${formatDateID(target.date)})?`,
+            confirmText: 'Ya, Hapus',
+            icon: 'warning',
+            danger: true
+          });
+          if (!ok) return;
+          try {
+            holidaysList = await saveHolidays(holidaysList.filter((h) => h.date !== targetDate), currentUser);
+            await recordAuditLog({ action: 'DELETE_HOLIDAY', target: targetDate, detail: target.name }, currentUser);
+            callbacks.onHolidaysUpdated?.(holidaysList);
+            callbacks.onToast('Hari libur dihapus.', 'success');
+            renderHolidaysDom();
+          } catch (err) {
+            callbacks.onToast(err?.message || 'Gagal menghapus hari libur.', 'error');
+          }
+        });
+      });
+    }
+
+    renderHolidaysDom();
+  }
+
   container.innerHTML = `
     <div class="space-y-4">
-      <div class="card p-2 flex flex-nowrap sm:flex-wrap overflow-x-auto gap-1.5 w-full sm:w-fit">
-        ${sectionTabs
-          .map(
-            (tab) => `
-          <button
-            type="button"
-            data-sub="${tab.id}"
-            class="adm-sub-btn whitespace-nowrap shrink-0 touch-manipulation py-2.5 sm:py-1.5 ${
-              activeSubTab === tab.id ? 'btn-primary' : 'btn-secondary'
-            } text-xs"
-          >
-            <span>${escapeHtml(tab.label)}</span>
-            ${
-              tab.hasPendingBadge
-                ? `<span id="adm-pending-badge" class="hidden ml-1 inline-flex items-center justify-center rounded-full bg-amber-500 text-white text-[10px] font-bold px-1.5 py-0.2 min-w-[18px]">0</span>`
-                : ''
-            }
-          </button>
-        `
-          )
-          .join('')}
-      </div>
+      ${
+        sectionTabs.length > 1
+          ? `
+        <div class="card p-2 flex flex-nowrap sm:flex-wrap overflow-x-auto gap-1.5 w-full sm:w-fit">
+          ${sectionTabs
+            .map(
+              (tab) => `
+            <button
+              type="button"
+              data-sub="${tab.id}"
+              class="adm-sub-btn whitespace-nowrap shrink-0 touch-manipulation py-2.5 sm:py-1.5 ${
+                activeSubTab === tab.id ? 'btn-primary' : 'btn-secondary'
+              } text-xs"
+            >
+              <span>${escapeHtml(tab.label)}</span>
+              ${
+                tab.hasPendingBadge
+                  ? `<span id="adm-pending-badge" class="hidden ml-1 inline-flex items-center justify-center rounded-full bg-amber-500 text-white text-[10px] font-bold px-1.5 py-0.2 min-w-[18px]">0</span>`
+                  : ''
+              }
+            </button>
+          `
+            )
+            .join('')}
+        </div>
+      `
+          : ''
+      }
       <div id="admin-subcontent"></div>
     </div>
   `;

@@ -1174,13 +1174,21 @@ export function renderRosterView(container, state, callbacks) {
                 <h3 class="text-sm font-bold text-slate-800">Atur Roster Jaga ${escapeHtml(roleMeta.label)} Harian (Multi-Petugas per Shift)</h3>
                 <p class="text-xs text-slate-500">Centang satu atau beberapa petugas <strong>${escapeHtml(roleMeta.label)}</strong> yang bertugas pada masing-masing shift.</p>
               </div>
-              <span class="badge-green">${formatDateID(viewState.editDate)}</span>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="badge-green">${formatDateID(viewState.editDate)}</span>
+                ${(() => {
+                  const hol = (state.holidays || []).find((h) => h.date === viewState.editDate);
+                  return hol
+                    ? `<span class="badge-red" title="Hari Libur">Libur: ${escapeHtml(hol.name)}</span>`
+                    : '';
+                })()}
+              </div>
             </div>
 
             ${
               roleUsers.length === 0
                 ? `<div class="rounded-lg bg-amber-50 border border-amber-200 p-3 text-xs text-amber-800">
-                    Belum ada pengguna dengan role <strong>${escapeHtml(roleMeta.label)}</strong> (<code>${escapeHtml(roleMeta.roleId)}</code>). Tambahkan atau tetapkan role tersebut ke akun user di menu <strong>Kelola Ruangan & User → Kelola User</strong> terlebih dahulu.
+                    Belum ada pengguna dengan role <strong>${escapeHtml(roleMeta.label)}</strong> (<code>${escapeHtml(roleMeta.roleId)}</code>). Tambahkan atau tetapkan role tersebut ke akun user di menu <strong>Master Users → Users</strong> terlebih dahulu.
                   </div>`
                 : ''
             }

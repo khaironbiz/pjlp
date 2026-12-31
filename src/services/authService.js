@@ -1,6 +1,7 @@
 import {
   GoogleAuthProvider,
   onAuthStateChanged,
+  sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
@@ -763,4 +764,16 @@ export async function deleteUserProfile(targetUser, currentUser) {
 
   const users = readLocalUsers().filter((u) => u.uid !== targetUser.uid);
   writeLocalUsers(users);
+}
+
+export async function sendUserPasswordReset(email) {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!cleanEmail || !cleanEmail.includes('@')) {
+    throw new Error('Email pengguna tidak valid.');
+  }
+  if (isFirebaseConfigured && auth) {
+    await sendPasswordResetEmail(auth, cleanEmail);
+    return { mode: 'firebase', email: cleanEmail };
+  }
+  return { mode: 'local', email: cleanEmail };
 }

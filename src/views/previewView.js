@@ -30,6 +30,13 @@ export function renderPreviewView(container, state, callbacks) {
   }
 
   const m = computeReportMetrics(report);
+  const inst = state.institutionProfile || {};
+  const instTitle = inst.institutionName || '';
+  const instSub = inst.unitSubtitle || 'Sistem Pelaporan Operasional Multi-Ruangan Rumah Sakit';
+  const instMetaLine = [inst.address, inst.contact].filter(Boolean).join(' • ');
+  const signatoryTitle = inst.signatoryTitle || 'Koordinator / Ka.Ru';
+  const signatoryName = report.validation?.managerName || inst.signatoryName || '....................';
+  const signatoryNip = !report.validation?.managerName && inst.signatoryNip ? inst.signatoryNip : '';
 
   container.innerHTML = `
     <div class="space-y-4">
@@ -52,10 +59,12 @@ export function renderPreviewView(container, state, callbacks) {
         <!-- Kop Laporan -->
         <div class="flex items-start justify-between border-b-2 border-slate-800 pb-2">
           <div>
+            ${instTitle ? `<div class="text-[11px] font-bold uppercase tracking-wide text-teal-800">${escapeHtml(instTitle)}</div>` : ''}
             <h1 class="text-base sm:text-lg font-extrabold tracking-tight uppercase">
               Laporan Supervisor Shift — ${escapeHtml(report.unit || report.unitId)}
             </h1>
-            <p class="text-xs text-slate-600">Sistem Pelaporan Operasional Multi-Ruangan Rumah Sakit</p>
+            <p class="text-xs text-slate-600">${escapeHtml(instSub)}</p>
+            ${instMetaLine ? `<p class="text-[10px] text-slate-500">${escapeHtml(instMetaLine)}</p>` : ''}
           </div>
           <div class="text-right text-xs">
             <div class="font-bold">${formatDateID(report.date)} | Shift ${escapeHtml(report.shift)}</div>
@@ -229,11 +238,19 @@ export function renderPreviewView(container, state, callbacks) {
               <div class="pt-6 border-t border-dotted border-slate-400 font-bold">${escapeHtml(report.validation?.receiverName || '....................')}</div>
             </div>
             <div class="border border-slate-300 rounded p-2 flex flex-col justify-between min-h-[76px]">
-              <div class="font-semibold text-slate-600">Koordinator / Ka.Ru</div>
-              <div class="pt-6 border-t border-dotted border-slate-400 font-bold">${escapeHtml(report.validation?.managerName || '....................')}</div>
+              <div class="font-semibold text-slate-600">${escapeHtml(signatoryTitle)}</div>
+              <div class="pt-6 border-t border-dotted border-slate-400">
+                <div class="font-bold">${escapeHtml(signatoryName)}</div>
+                ${signatoryNip ? `<div class="text-[10px] text-slate-500">NIP. ${escapeHtml(signatoryNip)}</div>` : ''}
+              </div>
             </div>
           </div>
         </div>
+        ${
+          inst.printFooterNote
+            ? `<div class="text-[10px] text-slate-400 border-t border-slate-200 pt-1.5 text-right">${escapeHtml(inst.printFooterNote)}</div>`
+            : ''
+        }
       </article>
     </div>
   `;
