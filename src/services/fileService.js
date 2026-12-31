@@ -105,16 +105,21 @@ export async function uploadFile(fileInput, metadata = {}, currentUser = null) {
   let blob = fileInput;
   let width = metadata.width || null;
   let height = metadata.height || null;
-  let mimeType = fileInput?.type || metadata.mimeType || 'image/jpeg';
+  let mimeType = fileInput?.type || metadata.mimeType || '';
   const originalName = metadata.originalName || (fileInput instanceof File ? fileInput.name : 'foto.jpg');
+  const looksLikeImage =
+    String(mimeType).startsWith('image/') ||
+    /\.(jpe?g|png|webp|gif|bmp|heic|heif)$/i.test(originalName) ||
+    (!mimeType && fileInput instanceof File);
 
-  if (!isRawBlob && String(mimeType).startsWith('image/')) {
-    const compressed = await compressImageToBlob(fileInput);
+  if (!isRawBlob && looksLikeImage) {
+    const compressed = await compressImageToBlob(fileInput, 960, 0.72);
     blob = compressed.blob;
     width = compressed.width;
     height = compressed.height;
     mimeType = compressed.mimeType;
   }
+  if (!mimeType) mimeType = 'image/jpeg';
 
   const now = new Date();
   let year = now.getFullYear();
@@ -135,34 +140,65 @@ export async function uploadFile(fileInput, metadata = {}, currentUser = null) {
       }
     : null;
 
-  if (isFirebaseConfigured && db && storage) {
+  if (isFirebaseConfigured && db) {
     const fileDocRef = doc(collection(db, 'files'));
     const fileId = fileDocRef.id;
     const fileName = `${fileId}.${ext}`;
     const storagePath = `files/${year}/${monthPad}/${unitSegment}/${fileName}`;
-    const storageRef = ref(storage, storagePath);
 
-    await uploadBytes(storageRef, blob, {
-      contentType: mimeType,
-      customMetadata: {
-        fileId,
-        module: String(metadata.module || 'general'),
-        unitId: String(metadata.unitId || ''),
-        uploadedByUid: String(currentUser?.uid || '')
+    let url = '';
+    let storageProvider = 'firebase_storage';
+    let finalStoragePath = storagePath;
+    let finalSizeBytes = blob.size || 0;
+
+    if (storage) {
+      try {
+        const storageRef = ref(storage, storagePath);
+        await uploadBytes(storageRef, blob, {
+          contentType: mimeType,
+          customMetadata: {
+            fileId,
+            module: String(metadata.module || 'general'),
+            unitId: String(metadata.unitId || ''),
+            uploadedByUid: String(currentUser?.uid || '')
+          }
+        });
+        url = await getDownloadURL(storageRef);
+      } catch (storageErr) {
+        console.warn('[fileService] Upload Firebase Storage gagal, fallback ke Firestore inline:', storageErr);
+        // Fallback aman: kompresi lebih ringkas sebagai Base64 agar tetap di bawah batas 1 MB Firestore
+        if (!isRawBlob && looksLikeImage) {
+          const compact = await compressImageToBlob(fileInput, 800, 0.62);
+          blob = compact.blob;
+          width = compact.width;
+          height = compact.height;
+          mimeType = compact.mimeType;
+          finalSizeBytes = blob.size || 0;
+        }
+        if (finalSizeBytes > 650 * 1024) {
+          throw new Error(
+            storageErr?.message || 'Gagal mengunggah ke Storage dan ukuran foto terlalu besar untuk disimpan.'
+          );
+        }
+        url = await blobToDataUrl(blob);
+        storageProvider = 'firestore_inline';
+        finalStoragePath = null;
       }
-    });
-
-    const url = await getDownloadURL(storageRef);
+    } else {
+      url = await blobToDataUrl(blob);
+      storageProvider = 'firestore_inline';
+      finalStoragePath = null;
+    }
 
     const fileRecord = {
       id: fileId,
       url,
-      storageProvider: 'firebase_storage',
-      storagePath,
+      storageProvider,
+      storagePath: finalStoragePath,
       fileName,
       originalName,
       mimeType,
-      sizeBytes: blob.size || 0,
+      sizeBytes: finalSizeBytes,
       width,
       height,
       module: metadata.module || 'general',
@@ -183,8 +219,8 @@ export async function uploadFile(fileInput, metadata = {}, currentUser = null) {
     return {
       fileId,
       url,
-      storagePath,
-      sizeBytes: blob.size || 0
+      storagePath: finalStoragePath,
+      sizeBytes: finalSizeBytes
     };
   }
 

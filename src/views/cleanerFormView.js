@@ -599,13 +599,12 @@ export function renderCleanerFormView(container, state, callbacks, options = {})
                                     </span>
                                     ${
                                       !isLocked && (loc.photoFileIds || []).length < 4
-                                        ? `<label class="btn-secondary touch-manipulation w-full sm:w-auto py-2 sm:py-1.5 px-3 text-xs text-center cursor-pointer">
+                                        ? `<label class="btn-secondary touch-manipulation w-full sm:w-auto py-2.5 sm:py-1.5 px-3 text-xs text-center cursor-pointer relative overflow-hidden">
                                             ${localState.uploadingLocId === loc.locationId ? 'Mengunggah foto...' : '📷 Ambil / Pilih Foto'}
                                             <input
                                               type="file"
                                               accept="image/*"
-                                              capture="environment"
-                                              class="hidden loc-photo-input"
+                                              class="sr-only loc-photo-input"
                                               data-loc-id="${escapeHtml(loc.locationId)}"
                                               ${localState.uploadingLocId === loc.locationId ? 'disabled' : ''}
                                             />
@@ -1150,13 +1149,12 @@ export function renderCleanerFormView(container, state, callbacks, options = {})
             <label class="label-field mb-0">Foto Bukti Kerusakan (Opsional, maks. 3 foto)</label>
             ${
               f.photoFileIds.length < 3
-                ? `<label class="btn-secondary touch-manipulation w-full sm:w-auto py-2.5 sm:py-1.5 px-3 text-xs text-center cursor-pointer">
+                ? `<label class="btn-secondary touch-manipulation w-full sm:w-auto py-2.5 sm:py-1.5 px-3 text-xs text-center cursor-pointer relative overflow-hidden">
                     ${f.uploading ? 'Mengunggah foto...' : '📷 Ambil / Pilih Foto Kerusakan'}
                     <input
                       type="file"
                       accept="image/*"
-                      capture="environment"
-                      class="hidden"
+                      class="sr-only"
                       id="fi-photo-input"
                       ${f.uploading ? 'disabled' : ''}
                     />
