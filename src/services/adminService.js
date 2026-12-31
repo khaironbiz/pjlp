@@ -1,0 +1,578 @@
+import {
+  addDoc,
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc
+} from 'firebase/firestore';
+import { db, isFirebaseConfigured } from '../firebase.js';
+import { ROSTER_ROLES } from './roleService.js';
+
+const LOCAL_ANNOUNCEMENT_KEY = 'pjlp_local_announcement_v1';
+const LOCAL_AUDIT_KEY = 'pjlp_local_audit_logs_v1';
+const LOCAL_SHIFT_SCHEDULE_KEY = 'pjlp_local_shift_schedules_v1';
+const LOCAL_ROLE_SHIFT_SCHEDULES_KEY = 'pjlp_local_role_shift_schedules_v1';
+
+export const DEFAULT_SHIFT_SCHEDULES = {
+  P: { code: 'P', label: 'Pagi (P)', start: '07:00', end: '14:00', breakMinutes: 60 },
+  S: { code: 'S', label: 'Siang (S)', start: '14:00', end: '21:00', breakMinutes: 60 },
+  M: { code: 'M', label: 'Malam (M)', start: '21:00', end: '07:00', breakMinutes: 60 }
+};
+
+export const DEFAULT_ROLE_SHIFT_LIST = [
+  { code: 'P', label: 'Pagi (P)', start: '07:00', end: '14:00', breakMinutes: 60 },
+  { code: 'S', label: 'Siang (S)', start: '14:00', end: '21:00', breakMinutes: 60 },
+  { code: 'M', label: 'Malam (M)', start: '21:00', end: '07:00', breakMinutes: 60 }
+];
+
+export function normalizeShiftCode(raw) {
+  return String(raw || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_|_$/g, '')
+    .slice(0, 12);
+}
+
+export function normalizeRoleShiftList(rawList, fallbackList = DEFAULT_ROLE_SHIFT_LIST) {
+  const source = Array.isArray(rawList)
+    ? rawList
+    : rawList && typeof rawList === 'object'
+      ? Object.values(rawList)
+      : [];
+
+  const seen = new Set();
+  const out = [];
+  for (const item of source) {
+    if (!item || typeof item !== 'object') continue;
+    const code = normalizeShiftCode(item.code);
+    if (!code || seen.has(code)) continue;
+    seen.add(code);
+    const defMatch = DEFAULT_SHIFT_SCHEDULES[code];
+    const start = /^\d{2}:\d{2}$/.test(String(item.start || ''))
+      ? String(item.start)
+      : defMatch?.start || '07:00';
+    const end = /^\d{2}:\d{2}$/.test(String(item.end || ''))
+      ? String(item.end)
+      : defMatch?.end || '14:00';
+    const label = String(item.label || defMatch?.label || `Shift ${code}`).trim();
+    const breakMinutes = Math.max(0, Math.min(480, parseInt(item.breakMinutes, 10) || 0));
+    out.push({ code, label, start, end, breakMinutes });
+  }
+
+  if (out.length > 0) return out;
+  return fallbackList.map((s) => ({ ...s }));
+}
+
+export const SHIFT_INPUT_GRACE_HOURS = 2;
+
+function parseTimeToMinutes(hhmm) {
+  const parts = String(hhmm || '00:00').split(':').map(Number);
+  const h = Number.isFinite(parts[0]) ? parts[0] : 0;
+  const m = Number.isFinite(parts[1]) ? parts[1] : 0;
+  return h * 60 + m;
+}
+
+function formatLocalHHMM(dt) {
+  return `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
+}
+
+function formatLocalDateISO(dt) {
+  const y = dt.getFullYear();
+  const m = String(dt.getMonth() + 1).padStart(2, '0');
+  const d = String(dt.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function getShiftInputWindow(dateISO, shiftCode, shiftSchedules = DEFAULT_SHIFT_SCHEDULES, now = new Date()) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dateISO || '')) || !['P', 'S', 'M'].includes(shiftCode)) {
+    return { valid: false, isOpen: false, status: 'invalid' };
+  }
+
+  const sched = shiftSchedules?.[shiftCode] || DEFAULT_SHIFT_SCHEDULES[shiftCode];
+  const [y, m, d] = dateISO.split('-').map(Number);
+  const [sh, sm] = String(sched.start || '07:00').split(':').map(Number);
+  const [eh, em] = String(sched.end || '14:00').split(':').map(Number);
+
+  const startHour = Number.isFinite(sh) ? sh : 0;
+  const startMin = Number.isFinite(sm) ? sm : 0;
+  const endHour = Number.isFinite(eh) ? eh : 0;
+  const endMin = Number.isFinite(em) ? em : 0;
+
+  const shiftStart = new Date(y, m - 1, d, startHour, startMin, 0, 0);
+  const crossesMidnight = endHour * 60 + endMin <= startHour * 60 + startMin;
+  const shiftEnd = new Date(y, m - 1, d + (crossesMidnight ? 1 : 0), endHour, endMin, 0, 0);
+  const deadline = new Date(shiftEnd.getTime() + SHIFT_INPUT_GRACE_HOURS * 60 * 60 * 1000);
+
+  const nowMs = now.getTime();
+  let status = 'open';
+  if (nowMs < shiftStart.getTime()) {
+    status = 'before';
+  } else if (nowMs > deadline.getTime()) {
+    status = 'after';
+  }
+
+  const endDateISO = formatLocalDateISO(shiftEnd);
+  const deadlineDateISO = formatLocalDateISO(deadline);
+
+  return {
+    valid: true,
+    isOpen: status === 'open',
+    status,
+    shiftCode,
+    label: sched.label || DEFAULT_SHIFT_SCHEDULES[shiftCode].label,
+    startTime: sched.start,
+    endTime: sched.end,
+    deadlineTime: formatLocalHHMM(deadline),
+    crossesMidnight,
+    deadlineCrossesDay: deadlineDateISO !== dateISO,
+    startDateISO: dateISO,
+    endDateISO,
+    deadlineDateISO,
+    shiftStart,
+    shiftEnd,
+    deadline,
+    graceHours: SHIFT_INPUT_GRACE_HOURS
+  };
+}
+
+export function getCurrentShiftForTime(shiftSchedules = DEFAULT_SHIFT_SCHEDULES, now = new Date()) {
+  const todayISO = formatLocalDateISO(now);
+  const nowMin = now.getHours() * 60 + now.getMinutes();
+
+  for (const code of ['P', 'S', 'M']) {
+    const sched = shiftSchedules?.[code] || DEFAULT_SHIFT_SCHEDULES[code];
+    const startMin = parseTimeToMinutes(sched.start);
+    const endMin = parseTimeToMinutes(sched.end);
+
+    if (startMin < endMin) {
+      if (nowMin >= startMin && nowMin < endMin) {
+        return { date: todayISO, shiftCode: code };
+      }
+    } else {
+      // Shift lintas tengah malam (mis. 21:00 - 07:00)
+      if (nowMin >= startMin) {
+        return { date: todayISO, shiftCode: code };
+      }
+      if (nowMin < endMin) {
+        const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+        return { date: formatLocalDateISO(yesterday), shiftCode: code };
+      }
+    }
+  }
+
+  for (const code of ['P', 'S', 'M']) {
+    const win = getShiftInputWindow(todayISO, code, shiftSchedules, now);
+    if (win.valid && win.isOpen) {
+      return { date: todayISO, shiftCode: code };
+    }
+  }
+
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  const yesterdayISO = formatLocalDateISO(yesterday);
+  const prevMWin = getShiftInputWindow(yesterdayISO, 'M', shiftSchedules, now);
+  if (prevMWin.valid && prevMWin.isOpen) {
+    return { date: yesterdayISO, shiftCode: 'M' };
+  }
+
+  return { date: todayISO, shiftCode: 'P' };
+}
+
+export function computeShiftDurations(scheduleItem) {
+  const startMin = parseTimeToMinutes(scheduleItem?.start || '07:00');
+  const endMin = parseTimeToMinutes(scheduleItem?.end || '14:00');
+  let grossMin = endMin - startMin;
+  if (grossMin <= 0) grossMin += 24 * 60; // Shift lintas tengah malam (mis. 21:00 - 07:00)
+  const breakMin = Math.max(0, Number(scheduleItem?.breakMinutes) || 0);
+  const effectiveMin = Math.max(0, grossMin - breakMin);
+  return {
+    grossMinutes: grossMin,
+    breakMinutes: breakMin,
+    effectiveMinutes: effectiveMin,
+    grossHours: Number((grossMin / 60).toFixed(2)),
+    breakHours: Number((breakMin / 60).toFixed(2)),
+    effectiveHours: Number((effectiveMin / 60).toFixed(2))
+  };
+}
+
+export function formatHoursID(hours) {
+  const n = Number(hours) || 0;
+  return `${n.toFixed(1).replace('.', ',')} jam`;
+}
+
+export async function getShiftSchedules() {
+  const mergeWithDefault = (raw) => {
+    const out = {};
+    for (const code of ['P', 'S', 'M']) {
+      out[code] = {
+        ...DEFAULT_SHIFT_SCHEDULES[code],
+        ...(raw?.[code] || {}),
+        code,
+        breakMinutes: Math.max(0, Number(raw?.[code]?.breakMinutes ?? DEFAULT_SHIFT_SCHEDULES[code].breakMinutes) || 0)
+      };
+    }
+    return out;
+  };
+
+  if (isFirebaseConfigured && db) {
+    try {
+      const snap = await getDoc(doc(db, 'app_settings', 'shift_schedules'));
+      return mergeWithDefault(snap.exists() ? snap.data() : null);
+    } catch {
+      return mergeWithDefault(null);
+    }
+  }
+  try {
+    const raw = localStorage.getItem(LOCAL_SHIFT_SCHEDULE_KEY);
+    return mergeWithDefault(raw ? JSON.parse(raw) : null);
+  } catch {
+    return mergeWithDefault(null);
+  }
+}
+
+export async function saveShiftSchedules(schedules, currentUser) {
+  const payload = {};
+  for (const code of ['P', 'S', 'M']) {
+    const item = schedules?.[code] || DEFAULT_SHIFT_SCHEDULES[code];
+    payload[code] = {
+      code,
+      label: DEFAULT_SHIFT_SCHEDULES[code].label,
+      start: String(item.start || DEFAULT_SHIFT_SCHEDULES[code].start),
+      end: String(item.end || DEFAULT_SHIFT_SCHEDULES[code].end),
+      breakMinutes: Math.max(0, parseInt(item.breakMinutes, 10) || 0)
+    };
+  }
+  payload.updatedBy = currentUser?.displayName || currentUser?.username || 'Admin';
+  payload.updatedAt = new Date().toISOString();
+
+  if (isFirebaseConfigured && db) {
+    await setDoc(
+      doc(db, 'app_settings', 'shift_schedules'),
+      { ...payload, serverUpdatedAt: serverTimestamp() },
+      { merge: true }
+    );
+    return payload;
+  }
+
+  localStorage.setItem(LOCAL_SHIFT_SCHEDULE_KEY, JSON.stringify(payload));
+  return payload;
+}
+
+export async function getRoleShiftSchedules() {
+  const legacySupervisor = await getShiftSchedules();
+  const legacySupList = ['P', 'S', 'M'].map((code) => ({
+    code,
+    label: legacySupervisor[code]?.label || DEFAULT_SHIFT_SCHEDULES[code].label,
+    start: legacySupervisor[code]?.start || DEFAULT_SHIFT_SCHEDULES[code].start,
+    end: legacySupervisor[code]?.end || DEFAULT_SHIFT_SCHEDULES[code].end,
+    breakMinutes: legacySupervisor[code]?.breakMinutes ?? DEFAULT_SHIFT_SCHEDULES[code].breakMinutes
+  }));
+
+  let storedByRole = {};
+  if (isFirebaseConfigured && db) {
+    try {
+      const snap = await getDoc(doc(db, 'app_settings', 'role_shift_schedules'));
+      if (snap.exists()) {
+        storedByRole = snap.data()?.byRole || {};
+      }
+    } catch {
+      storedByRole = {};
+    }
+  } else {
+    try {
+      const raw = localStorage.getItem(LOCAL_ROLE_SHIFT_SCHEDULES_KEY);
+      const parsed = raw ? JSON.parse(raw) : null;
+      storedByRole = parsed?.byRole || parsed || {};
+    } catch {
+      storedByRole = {};
+    }
+  }
+
+  const result = {};
+  for (const r of ROSTER_ROLES) {
+    const fallback = r.roleId === 'supervisor' ? legacySupList : DEFAULT_ROLE_SHIFT_LIST;
+    result[r.roleId] = storedByRole[r.roleId]
+      ? normalizeRoleShiftList(storedByRole[r.roleId], fallback)
+      : fallback.map((s) => ({ ...s }));
+  }
+
+  for (const [roleKey, rawShifts] of Object.entries(storedByRole)) {
+    if (!result[roleKey] && Array.isArray(rawShifts) && rawShifts.length > 0) {
+      result[roleKey] = normalizeRoleShiftList(rawShifts, DEFAULT_ROLE_SHIFT_LIST);
+    }
+  }
+
+  return result;
+}
+
+export function getShiftsForRole(roleId, roleShiftSchedulesMap = {}) {
+  const key = String(roleId || 'supervisor').trim().toLowerCase();
+  const list = roleShiftSchedulesMap?.[key];
+  return normalizeRoleShiftList(list, DEFAULT_ROLE_SHIFT_LIST);
+}
+
+export async function saveRoleShiftSchedules(roleId, shiftsList, currentUser) {
+  const cleanRoleId = String(roleId || 'supervisor').trim().toLowerCase();
+  if (!cleanRoleId) throw new Error('Role wajib ditentukan.');
+
+  const normalized = normalizeRoleShiftList(shiftsList, []);
+  if (normalized.length === 0) {
+    throw new Error('Minimal harus ada 1 shift untuk role ini.');
+  }
+
+  const currentMap = await getRoleShiftSchedules();
+  const nextByRole = {
+    ...currentMap,
+    [cleanRoleId]: normalized
+  };
+
+  const meta = {
+    byRole: nextByRole,
+    updatedBy: currentUser?.displayName || currentUser?.username || 'Admin',
+    updatedAt: new Date().toISOString()
+  };
+
+  if (isFirebaseConfigured && db) {
+    await setDoc(
+      doc(db, 'app_settings', 'role_shift_schedules'),
+      { ...meta, serverUpdatedAt: serverTimestamp() },
+      { merge: true }
+    );
+  } else {
+    localStorage.setItem(LOCAL_ROLE_SHIFT_SCHEDULES_KEY, JSON.stringify(meta));
+  }
+
+  // Sinkronkan P/S/M milik supervisor ke dokumen legacy shift_schedules agar form laporan tetap konsisten
+  if (cleanRoleId === 'supervisor') {
+    const legacyPatch = {};
+    for (const code of ['P', 'S', 'M']) {
+      const found = normalized.find((s) => s.code === code);
+      if (found) {
+        legacyPatch[code] = {
+          start: found.start,
+          end: found.end,
+          breakMinutes: found.breakMinutes
+        };
+      }
+    }
+    if (Object.keys(legacyPatch).length > 0) {
+      await saveShiftSchedules(legacyPatch, currentUser);
+    }
+  }
+
+  return normalized;
+}
+
+export async function saveAllRoleShiftSchedules(byRoleInput, currentUser) {
+  if (!byRoleInput || typeof byRoleInput !== 'object') return;
+  const currentMap = await getRoleShiftSchedules();
+  const nextByRole = { ...currentMap };
+  for (const [roleId, list] of Object.entries(byRoleInput)) {
+    const cleanId = String(roleId || '').trim().toLowerCase();
+    if (!cleanId) continue;
+    nextByRole[cleanId] = normalizeRoleShiftList(list, DEFAULT_ROLE_SHIFT_LIST);
+  }
+  const meta = {
+    byRole: nextByRole,
+    updatedBy: currentUser?.displayName || currentUser?.username || 'Admin',
+    updatedAt: new Date().toISOString()
+  };
+  if (isFirebaseConfigured && db) {
+    await setDoc(
+      doc(db, 'app_settings', 'role_shift_schedules'),
+      { ...meta, serverUpdatedAt: serverTimestamp() },
+      { merge: true }
+    );
+  } else {
+    localStorage.setItem(LOCAL_ROLE_SHIFT_SCHEDULES_KEY, JSON.stringify(meta));
+  }
+}
+
+export async function getAnnouncement() {
+  if (isFirebaseConfigured && db) {
+    try {
+      const snap = await getDoc(doc(db, 'app_settings', 'announcement'));
+      if (!snap.exists()) return { active: false, message: '', level: 'info' };
+      return snap.data();
+    } catch {
+      return { active: false, message: '', level: 'info' };
+    }
+  }
+  try {
+    const raw = localStorage.getItem(LOCAL_ANNOUNCEMENT_KEY);
+    return raw ? JSON.parse(raw) : { active: false, message: '', level: 'info' };
+  } catch {
+    return { active: false, message: '', level: 'info' };
+  }
+}
+
+export async function saveAnnouncement({ active, message, level = 'info' }, currentUser) {
+  const payload = {
+    active: Boolean(active) && Boolean(String(message || '').trim()),
+    message: String(message || '').trim(),
+    level: ['info', 'warning', 'danger'].includes(level) ? level : 'info',
+    updatedBy: currentUser?.displayName || currentUser?.username || 'Admin',
+    updatedAt: new Date().toISOString()
+  };
+
+  if (isFirebaseConfigured && db) {
+    await setDoc(
+      doc(db, 'app_settings', 'announcement'),
+      { ...payload, serverUpdatedAt: serverTimestamp() },
+      { merge: true }
+    );
+    return payload;
+  }
+
+  localStorage.setItem(LOCAL_ANNOUNCEMENT_KEY, JSON.stringify(payload));
+  return payload;
+}
+
+export async function recordAuditLog({ action, target, detail = '' }, currentUser) {
+  if (!currentUser) return;
+  const entry = {
+    action: String(action || 'UPDATE'),
+    target: String(target || '-'),
+    detail: String(detail || ''),
+    actorUid: currentUser.uid || '',
+    actorName: currentUser.displayName || currentUser.username || '-',
+    actorRole: currentUser.role || '-',
+    timestamp: new Date().toISOString()
+  };
+
+  if (isFirebaseConfigured && db) {
+    try {
+      await addDoc(collection(db, 'audit_logs'), {
+        ...entry,
+        createdAt: serverTimestamp()
+      });
+    } catch (err) {
+      console.warn('Gagal mencatat audit log:', err);
+    }
+    return;
+  }
+
+  try {
+    const raw = localStorage.getItem(LOCAL_AUDIT_KEY);
+    const list = raw ? JSON.parse(raw) : [];
+    list.unshift({ id: `log_${Date.now()}`, ...entry });
+    localStorage.setItem(LOCAL_AUDIT_KEY, JSON.stringify(list.slice(0, 200)));
+  } catch {
+    // Abaikan
+  }
+}
+
+export async function getAuditLogs(maxItems = 80) {
+  if (isFirebaseConfigured && db) {
+    const q = query(
+      collection(db, 'audit_logs'),
+      orderBy('timestamp', 'desc'),
+      limit(maxItems)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  }
+  try {
+    const raw = localStorage.getItem(LOCAL_AUDIT_KEY);
+    const list = raw ? JSON.parse(raw) : [];
+    return list.slice(0, maxItems);
+  } catch {
+    return [];
+  }
+}
+
+export async function restoreSystemBackup(payload, currentUser, helpers = {}) {
+  if (!payload || typeof payload !== 'object') {
+    throw new Error('Format file backup JSON tidak valid.');
+  }
+
+  const summary = {
+    roles: 0,
+    installations: 0,
+    units: 0,
+    reports: 0,
+    rosters: 0,
+    settings: 0
+  };
+
+  if (Array.isArray(payload.roles) && typeof helpers.saveRoleConfig === 'function') {
+    for (const r of payload.roles) {
+      if (!r?.roleId || !r?.name) continue;
+      await helpers.saveRoleConfig(r);
+      summary.roles += 1;
+    }
+  }
+
+  if (Array.isArray(payload.installations) && typeof helpers.saveInstallation === 'function') {
+    for (const inst of payload.installations) {
+      if (!inst?.installationId || !inst?.name) continue;
+      await helpers.saveInstallation(inst);
+      summary.installations += 1;
+    }
+  }
+
+  if (Array.isArray(payload.units) && typeof helpers.saveUnitConfig === 'function') {
+    for (const u of payload.units) {
+      if (!u?.unitId || !u?.name) continue;
+      await helpers.saveUnitConfig(u);
+      summary.units += 1;
+    }
+  }
+
+  if (Array.isArray(payload.shift_reports)) {
+    if (isFirebaseConfigured && db) {
+      for (const r of payload.shift_reports) {
+        if (!r?.id || !r?.date || !r?.unitId) continue;
+        const { createdAt: _c, updatedAt: _u, ...clean } = r;
+        await setDoc(
+          doc(db, 'shift_reports', r.id),
+          { ...clean, updatedAt: serverTimestamp() },
+          { merge: true }
+        );
+        summary.reports += 1;
+      }
+    } else {
+      const LOCAL_REPORTS_KEY = 'pjlp_local_reports_v1';
+      let existing = [];
+      try {
+        const raw = localStorage.getItem(LOCAL_REPORTS_KEY);
+        existing = raw ? JSON.parse(raw) : [];
+      } catch {
+        existing = [];
+      }
+      const byId = new Map(existing.map((r) => [r.id, r]));
+      for (const r of payload.shift_reports) {
+        if (!r?.id || !r?.date || !r?.unitId) continue;
+        byId.set(r.id, r);
+        summary.reports += 1;
+      }
+      localStorage.setItem(LOCAL_REPORTS_KEY, JSON.stringify(Array.from(byId.values())));
+    }
+  }
+
+  if (payload.shift_rosters && typeof helpers.restoreRostersMap === 'function') {
+    summary.rosters = await helpers.restoreRostersMap(payload.shift_rosters);
+  }
+
+  const settings = payload.app_settings || {};
+  if (settings.shift_schedules) {
+    await saveShiftSchedules(settings.shift_schedules, currentUser);
+    summary.settings += 1;
+  }
+  if (settings.role_shift_schedules) {
+    await saveAllRoleShiftSchedules(settings.role_shift_schedules, currentUser);
+    summary.settings += 1;
+  }
+  if (settings.announcement) {
+    await saveAnnouncement(settings.announcement, currentUser);
+    summary.settings += 1;
+  }
+
+  return summary;
+}

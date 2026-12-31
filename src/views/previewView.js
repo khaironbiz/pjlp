@@ -1,3 +1,4 @@
+import { getCachedFileUrl, resolveFileUrls } from '../services/fileService.js';
 import { buildWhatsAppText, copyToClipboard, downloadReportCsv } from '../utils/exporters.js';
 import { escapeHtml, formatDateID, formatPct, getStatusBadgeClass } from '../utils/format.js';
 import { computeReportMetrics } from '../utils/kpi.js';
@@ -165,7 +166,22 @@ export function renderPreviewView(container, state, callbacks) {
                     <tr>
                       <td class="border border-slate-300 px-2 py-1 text-center">${escapeHtml(f.time || '-')}</td>
                       <td class="border border-slate-300 px-2 py-1">${escapeHtml(f.category || '-')}</td>
-                      <td class="border border-slate-300 px-2 py-1">${escapeHtml(f.detail || '-')}</td>
+                      <td class="border border-slate-300 px-2 py-1">
+                        <div>${escapeHtml(f.detail || '-')}</div>
+                        ${(() => {
+                          const resolvedUrl = (f.photoFileId && getCachedFileUrl(f.photoFileId)) || f.photoDataUrl || '';
+                          if (resolvedUrl) {
+                            return `<img src="${escapeHtml(resolvedUrl)}" data-photo-file-id="${escapeHtml(f.photoFileId || '')}" alt="Bukti temuan" class="mt-1 max-h-20 rounded border border-slate-200 object-contain" />`;
+                          }
+                          if (f.photoFileId) {
+                            return `
+                              <div class="preview-photo-loading mt-1 text-[11px] text-slate-400 italic" data-photo-file-id="${escapeHtml(f.photoFileId)}">Memuat foto...</div>
+                              <img src="" data-photo-file-id="${escapeHtml(f.photoFileId)}" alt="Bukti temuan" class="hidden mt-1 max-h-20 rounded border border-slate-200 object-contain" />
+                            `;
+                          }
+                          return '';
+                        })()}
+                      </td>
                       <td class="border border-slate-300 px-2 py-1">${escapeHtml(f.action || '-')}</td>
                       <td class="border border-slate-300 px-2 py-1">${escapeHtml(f.pic || '-')}</td>
                       <td class="border border-slate-300 px-2 py-1 text-center">
@@ -218,4 +234,25 @@ export function renderPreviewView(container, state, callbacks) {
   container.querySelector('#prev-print')?.addEventListener('click', () => {
     window.print();
   });
+
+  // Resolve URL foto dari koleksi `files` untuk photoFileId yang belum ada di cache
+  const uncachedFileIds = (report.findings || [])
+    .map((f) => f.photoFileId)
+    .filter((id) => id && !getCachedFileUrl(id));
+  if (uncachedFileIds.length > 0) {
+    resolveFileUrls(uncachedFileIds).then((urlMap) => {
+      Object.entries(urlMap).forEach(([fileId, url]) => {
+        container.querySelectorAll(`.preview-photo-loading[data-photo-file-id="${fileId}"]`).forEach((el) => {
+          if (url) el.remove();
+          else el.textContent = 'Foto tidak tersedia.';
+        });
+        if (url) {
+          container.querySelectorAll(`img[data-photo-file-id="${fileId}"]`).forEach((img) => {
+            img.src = url;
+            img.classList.remove('hidden');
+          });
+        }
+      });
+    });
+  }
 }

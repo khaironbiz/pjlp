@@ -1,20 +1,82 @@
 import {
+  GoogleAuthProvider,
   onAuthStateChanged,
   signInWithEmailAndPassword,
+  signInWithPopup,
   signOut,
   updatePassword
 } from 'firebase/auth';
-import { collection, doc, getDoc, getDocs, serverTimestamp, setDoc } from 'firebase/firestore';
+import { collection, deleteDoc, doc, getDoc, getDocs, serverTimestamp, setDoc } from 'firebase/firestore';
 import { AUTH_EMAIL_DOMAIN, auth, db, isFirebaseConfigured } from '../firebase.js';
 import { DEFAULT_UNITS } from '../data/defaultUnits.js';
+import { getCachedRolesList, roleHasPermission } from './roleService.js';
 
 const LOCAL_USERS_KEY = 'pjlp_local_users_v1';
 const LOCAL_SESSION_KEY = 'pjlp_local_session_v1';
+const ACTIVE_ROLE_PREFIX = 'pjlp_active_role_';
 
-export const DEFAULT_ADMIN_USERNAME = 'admin';
-export const DEFAULT_ADMIN_PASSWORD = 'melayanidenganmulia';
+export const ALL_ROLES = [
+  'supervisor',
+  'cleaner',
+  'asper',
+  'pramu_saji',
+  'porter',
+  'keamanan',
+  'karu',
+  'manajemen',
+  'admin'
+];
+export const DEFAULT_ADMIN_USERNAME = import.meta.env.DEV ? 'admin' : '';
+export const DEFAULT_ADMIN_PASSWORD = import.meta.env.DEV ? 'melayanidenganmulia' : '';
+
+export function normalizeUserRoles(user) {
+  const raw = Array.isArray(user?.roles) && user.roles.length > 0
+    ? user.roles
+    : user?.role
+      ? [user.role]
+      : ['supervisor'];
+  const cleaned = [...new Set(raw.map((r) => String(r || '').trim().toLowerCase()).filter(Boolean))];
+  return cleaned.length > 0 ? cleaned : ['supervisor'];
+}
+
+export function userHasAnyRole(user, allowedRoles) {
+  const roles = normalizeUserRoles(user);
+  return allowedRoles.some((r) => roles.includes(r));
+}
+
+export function isGuestUser(user) {
+  if (!user) return false;
+  const roles = normalizeUserRoles(user);
+  return (
+    user.role === 'guest' ||
+    (roles.length === 1 && roles[0] === 'guest') ||
+    user.approvalStatus === 'pending' ||
+    user.approvalStatus === 'rejected'
+  );
+}
+
+export function getSavedActiveRole(uid, roles) {
+  try {
+    const saved = sessionStorage.getItem(`${ACTIVE_ROLE_PREFIX}${uid}`);
+    if (saved && roles.includes(saved)) return saved;
+  } catch {
+    // Abaikan jika sessionStorage tidak tersedia
+  }
+  return roles[0];
+}
+
+export function saveActiveRole(uid, role) {
+  try {
+    sessionStorage.setItem(`${ACTIVE_ROLE_PREFIX}${uid}`, role);
+  } catch {
+    // Abaikan
+  }
+}
 
 function getDefaultLocalUsers() {
+  if (!import.meta.env.DEV) {
+    return [];
+  }
   const allUnitIds = DEFAULT_UNITS.map((u) => u.unitId);
   return [
     {
@@ -91,7 +153,12 @@ function writeLocalUsers(users) {
 function sanitizeUserForSession(u) {
   if (!u) return null;
   const { password: _pwd, ...safe } = u;
-  return safe;
+  const roles = normalizeUserRoles(safe);
+  return {
+    ...safe,
+    roles,
+    role: getSavedActiveRole(safe.uid, roles)
+  };
 }
 
 export function usernameToEmail(username) {
@@ -101,8 +168,14 @@ export function usernameToEmail(username) {
   return `${clean}@${AUTH_EMAIL_DOMAIN}`;
 }
 
+export function getAvailableRoleIds(includeInactive = false) {
+  return getCachedRolesList()
+    .filter((r) => includeInactive || r.active !== false)
+    .map((r) => r.roleId);
+}
+
 export function isFullAccessRole(role) {
-  return role === 'admin' || role === 'manajemen';
+  return roleHasPermission(role, 'allUnits');
 }
 
 export function canAccessUnit(user, unitId) {
@@ -112,14 +185,16 @@ export function canAccessUnit(user, unitId) {
 }
 
 export function canCreateReport(user) {
-  return Boolean(user && user.active && ['supervisor', 'karu', 'admin'].includes(user.role));
+  return Boolean(user && user.active && roleHasPermission(user.role, 'createReport'));
 }
 
 export function canEditReport(user, report) {
   if (!user || !user.active || !report) return false;
   if (user.role === 'admin') return true;
-  if (user.role === 'karu') return canAccessUnit(user, report.unitId);
-  if (user.role === 'supervisor') {
+  if (roleHasPermission(user.role, 'editAnyReport')) {
+    return canAccessUnit(user, report.unitId);
+  }
+  if (roleHasPermission(user.role, 'editOwnReport')) {
     return (
       canAccessUnit(user, report.unitId) &&
       report.supervisor?.uid === user.uid &&
@@ -131,16 +206,37 @@ export function canEditReport(user, report) {
 
 export function canLockReport(user, report) {
   if (!user || !user.active || !report) return false;
-  if (user.role === 'admin') return true;
-  if (user.role === 'karu') return canAccessUnit(user, report.unitId);
-  return false;
+  if (!roleHasPermission(user.role, 'lockReport')) return false;
+  if (isFullAccessRole(user.role)) return true;
+  return canAccessUnit(user, report.unitId);
+}
+
+export function canBulkLockReports(user) {
+  return Boolean(user && user.active && roleHasPermission(user.role, 'lockReport'));
 }
 
 export function canDeleteReport(user) {
-  return Boolean(user && user.active && user.role === 'admin');
+  return Boolean(user && user.active && roleHasPermission(user.role, 'deleteReport'));
+}
+
+export function canManageRoster(user) {
+  return Boolean(user && user.active && roleHasPermission(user.role, 'manageRoster'));
+}
+
+export function canViewAllSupervisors(user) {
+  return Boolean(user && user.active && roleHasPermission(user.role, 'viewAllSupervisors'));
+}
+
+export function canAccessAdminPanel(user) {
+  return Boolean(user && user.active && roleHasPermission(user.role, 'accessAdminPanel'));
 }
 
 const localListeners = new Set();
+let registrationInProgress = false;
+
+export function setRegistrationInProgress(flag) {
+  registrationInProgress = Boolean(flag);
+}
 
 function notifyLocalListeners(user) {
   for (const cb of localListeners) {
@@ -148,34 +244,116 @@ function notifyLocalListeners(user) {
   }
 }
 
+export function notifyLocalSession(user) {
+  const safeUser = user ? sanitizeUserForSession(user) : null;
+  if (safeUser) {
+    localStorage.setItem(LOCAL_SESSION_KEY, JSON.stringify(safeUser));
+  } else {
+    localStorage.removeItem(LOCAL_SESSION_KEY);
+  }
+  notifyLocalListeners(safeUser);
+  return safeUser;
+}
+
+export async function refreshCurrentUserProfile(currentUser) {
+  if (!currentUser?.uid) return null;
+  if (isFirebaseConfigured && auth?.currentUser && db) {
+    const res = await resolveOrClaimUserProfile(auth.currentUser);
+    if (res.status === 'ok') return res.user;
+    return null;
+  }
+  const users = readLocalUsers();
+  const fresh = users.find((u) => u.uid === currentUser.uid && u.active !== false);
+  if (!fresh) return null;
+  const safe = sanitizeUserForSession(fresh);
+  localStorage.setItem(LOCAL_SESSION_KEY, JSON.stringify(safe));
+  return safe;
+}
+
+async function resolveOrClaimUserProfile(fbUser) {
+  const userRef = doc(db, 'users', fbUser.uid);
+  const snap = await getDoc(userRef);
+
+  if (snap.exists()) {
+    const profile = snap.data();
+    const isActive = profile.active !== false && profile.active !== 'false';
+    if (!isActive) {
+      return { status: 'inactive' };
+    }
+    const roles = normalizeUserRoles(profile);
+    return {
+      status: 'ok',
+      user: {
+        uid: fbUser.uid,
+        email: profile.email || fbUser.email || '',
+        ...profile,
+        roles,
+        role: getSavedActiveRole(fbUser.uid, roles),
+        active: true
+      }
+    };
+  }
+
+  // Cek apakah email sudah didaftarkan oleh Admin di user_invites/{email}
+  const emailLower = String(fbUser.email || '').trim().toLowerCase();
+  if (emailLower) {
+    try {
+      const inviteRef = doc(db, 'user_invites', emailLower);
+      const inviteSnap = await getDoc(inviteRef);
+      if (inviteSnap.exists()) {
+        const invite = inviteSnap.data();
+        const isActive = invite.active !== false && invite.active !== 'false';
+        if (!isActive) {
+          return { status: 'inactive' };
+        }
+        const roles = normalizeUserRoles(invite);
+        const newProfile = {
+          username: invite.username || emailLower.split('@')[0],
+          email: emailLower,
+          displayName: invite.displayName || fbUser.displayName || emailLower,
+          nip: invite.nip || '',
+          role: roles[0],
+          roles,
+          units: Array.isArray(invite.units) ? invite.units : [],
+          active: true,
+          updatedAt: serverTimestamp()
+        };
+        await setDoc(userRef, newProfile);
+        return {
+          status: 'ok',
+          user: {
+            uid: fbUser.uid,
+            ...newProfile,
+            role: getSavedActiveRole(fbUser.uid, roles)
+          }
+        };
+      }
+    } catch (err) {
+      console.error('Gagal memeriksa undangan email:', err);
+    }
+  }
+
+  return { status: 'missing', uid: fbUser.uid, email: fbUser.email || '' };
+}
+
 export function subscribeAuth(callback) {
   if (isFirebaseConfigured && auth && db) {
     return onAuthStateChanged(auth, async (fbUser) => {
+      if (registrationInProgress) {
+        return;
+      }
       if (!fbUser) {
         callback(null);
         return;
       }
       try {
-        const snap = await getDoc(doc(db, 'users', fbUser.uid));
-        if (!snap.exists()) {
+        const res = await resolveOrClaimUserProfile(fbUser);
+        if (res.status !== 'ok') {
           await signOut(auth);
           callback(null);
           return;
         }
-        const profile = snap.data();
-        const isActive = profile.active !== false && profile.active !== 'false';
-        if (!isActive) {
-          await signOut(auth);
-          callback(null);
-          return;
-        }
-        callback({
-          uid: fbUser.uid,
-          email: fbUser.email,
-          ...profile,
-          role: String(profile.role || 'supervisor').trim().toLowerCase(),
-          active: true
-        });
+        callback(res.user);
       } catch (err) {
         console.error('Gagal membaca profil pengguna:', err);
         callback(null);
@@ -213,8 +391,14 @@ function translateFirebaseAuthError(code) {
       return 'Koneksi internet bermasalah. Periksa jaringan Anda.';
     case 'auth/user-disabled':
       return 'Akun ini telah dinonaktifkan oleh Admin.';
+    case 'auth/popup-closed-by-user':
+      return 'Jendela login Google ditutup sebelum selesai.';
+    case 'auth/popup-blocked':
+      return 'Popup login Google diblokir browser. Izinkan popup lalu coba lagi.';
+    case 'auth/operation-not-allowed':
+      return 'Login dengan Google belum diaktifkan di Firebase Console (Authentication → Sign-in method → Google).';
     default:
-      return 'Gagal login. Pastikan username dan password benar.';
+      return 'Gagal login. Pastikan akun dan kredensial Anda benar.';
   }
 }
 
@@ -230,27 +414,18 @@ export async function loginWithUsername(username, password) {
     try {
       const email = usernameToEmail(cleanUser);
       const cred = await signInWithEmailAndPassword(auth, email, cleanPass);
-      const snap = await getDoc(doc(db, 'users', cred.user.uid));
-      if (!snap.exists()) {
-        const missingUid = cred.user.uid;
+      const res = await resolveOrClaimUserProfile(cred.user);
+      if (res.status === 'missing') {
         await signOut(auth);
         throw new Error(
-          `Login Auth berhasil, tetapi profil pengguna belum ada di Firestore (/users/${missingUid}). Buat dokumen di koleksi "users" dengan Document ID: ${missingUid}`
+          `Login Auth berhasil, tetapi profil pengguna belum terdaftar. Minta Admin menambahkan email ${cred.user.email} di menu Kelola User.`
         );
       }
-      const profile = snap.data();
-      const isActive = profile.active !== false && profile.active !== 'false';
-      if (!isActive) {
+      if (res.status === 'inactive') {
         await signOut(auth);
         throw new Error('Akun Anda sedang nonaktif (active: false). Hubungi Admin.');
       }
-      return {
-        uid: cred.user.uid,
-        email: cred.user.email,
-        ...profile,
-        role: String(profile.role || 'supervisor').trim().toLowerCase(),
-        active: true
-      };
+      return res.user;
     } catch (err) {
       if (err?.code?.startsWith('auth/')) {
         throw new Error(translateFirebaseAuthError(err.code));
@@ -262,10 +437,13 @@ export async function loginWithUsername(username, password) {
   // Local mode
   const users = readLocalUsers();
   const matched = users.find(
-    (u) => u.username.toLowerCase() === cleanUser && u.password === cleanPass
+    (u) =>
+      (String(u.username || '').toLowerCase() === cleanUser ||
+        String(u.email || '').toLowerCase() === cleanUser) &&
+      u.password === cleanPass
   );
   if (!matched) {
-    throw new Error('Username atau password salah. Default admin: admin / melayanidenganmulia');
+    throw new Error('Username atau password salah. Silakan periksa kembali.');
   }
   if (!matched.active) {
     throw new Error('Akun ini dinonaktifkan oleh Admin.');
@@ -274,6 +452,35 @@ export async function loginWithUsername(username, password) {
   localStorage.setItem(LOCAL_SESSION_KEY, JSON.stringify(safeUser));
   notifyLocalListeners(safeUser);
   return safeUser;
+}
+
+export async function loginWithGoogle() {
+  if (!isFirebaseConfigured || !auth || !db) {
+    throw new Error('Login dengan Google hanya tersedia pada mode Firebase Auth.');
+  }
+  try {
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
+    const cred = await signInWithPopup(auth, provider);
+    const res = await resolveOrClaimUserProfile(cred.user);
+    if (res.status === 'missing') {
+      const email = cred.user.email || '';
+      await signOut(auth);
+      throw new Error(
+        `Email Google (${email}) belum terdaftar di sistem. Minta Admin menambahkan email ini melalui menu Kelola Ruangan & User.`
+      );
+    }
+    if (res.status === 'inactive') {
+      await signOut(auth);
+      throw new Error('Akun Anda sedang nonaktif (active: false). Hubungi Admin.');
+    }
+    return res.user;
+  } catch (err) {
+    if (err?.code?.startsWith('auth/')) {
+      throw new Error(translateFirebaseAuthError(err.code));
+    }
+    throw err;
+  }
 }
 
 export async function logout() {
@@ -286,12 +493,22 @@ export async function logout() {
 }
 
 export async function changeCurrentPassword(newPassword, currentUser) {
-  if (!newPassword || newPassword.length < 6) {
-    throw new Error('Password baru minimal 6 karakter.');
+  if (!newPassword || newPassword.length < 8) {
+    throw new Error('Password baru minimal 8 karakter.');
   }
   if (isFirebaseConfigured && auth?.currentUser) {
-    await updatePassword(auth.currentUser, newPassword);
-    return;
+    try {
+      await updatePassword(auth.currentUser, newPassword);
+      return;
+    } catch (err) {
+      if (err?.code === 'auth/requires-recent-login') {
+        throw new Error('Demi keamanan, silakan keluar (logout) lalu login ulang sebelum mengganti password.');
+      }
+      if (err?.code === 'auth/weak-password') {
+        throw new Error('Password terlalu lemah. Gunakan minimal 8 karakter dengan kombinasi huruf dan angka.');
+      }
+      throw err;
+    }
   }
   const users = readLocalUsers();
   const idx = users.findIndex((u) => u.uid === currentUser?.uid);
@@ -301,32 +518,164 @@ export async function changeCurrentPassword(newPassword, currentUser) {
   writeLocalUsers(users);
 }
 
-export async function listUsers() {
+export async function listActiveUsers() {
   if (isFirebaseConfigured && db) {
     const snap = await getDocs(collection(db, 'users'));
-    return snap.docs.map((d) => ({ uid: d.id, ...d.data() }));
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        const roles = normalizeUserRoles(data);
+        return { uid: d.id, ...data, roles, role: roles[0] };
+      })
+      .filter((u) => u.active !== false && u.active !== 'false' && !isGuestUser(u))
+      .sort((a, b) =>
+        String(a.displayName || a.username || '').localeCompare(
+          String(b.displayName || b.username || ''),
+          'id'
+        )
+      );
+  }
+  return readLocalUsers()
+    .filter((u) => u.active !== false && !isGuestUser(u))
+    .map(sanitizeUserForSession)
+    .sort((a, b) =>
+      String(a.displayName || a.username || '').localeCompare(
+        String(b.displayName || b.username || ''),
+        'id'
+      )
+    );
+}
+
+export async function listUsers() {
+  if (isFirebaseConfigured && db) {
+    const [usersSnap, invitesSnap] = await Promise.all([
+      getDocs(collection(db, 'users')),
+      getDocs(collection(db, 'user_invites'))
+    ]);
+    const activeUsers = usersSnap.docs.map((d) => {
+      const data = d.data();
+      const roles = normalizeUserRoles(data);
+      return {
+        uid: d.id,
+        isInvite: false,
+        ...data,
+        roles,
+        role: roles[0]
+      };
+    });
+    const existingEmails = new Set(
+      activeUsers.map((u) => String(u.email || '').trim().toLowerCase()).filter(Boolean)
+    );
+    const pendingInvites = invitesSnap.docs
+      .map((d) => {
+        const data = d.data();
+        const roles = normalizeUserRoles(data);
+        return {
+          uid: `invite:${d.id}`,
+          inviteId: d.id,
+          email: d.id,
+          isInvite: true,
+          ...data,
+          roles,
+          role: roles[0]
+        };
+      })
+      .filter((inv) => !existingEmails.has(String(inv.email || '').trim().toLowerCase()));
+
+    return [...activeUsers, ...pendingInvites];
   }
   return readLocalUsers().map(sanitizeUserForSession);
 }
 
 export async function saveUserProfile(userPayload) {
-  const cleanUsername = String(userPayload.username || '').trim().toLowerCase();
-  if (!cleanUsername) throw new Error('Username wajib diisi.');
+  const cleanEmail = String(userPayload.email || '').trim().toLowerCase();
+  const cleanNip = String(userPayload.nip || '').trim();
+  const cleanUsername =
+    String(userPayload.username || '').trim().toLowerCase() ||
+    (cleanEmail ? cleanEmail.split('@')[0] : '');
+  const roles = normalizeUserRoles({ roles: userPayload.roles, role: userPayload.role });
+
+  if (!cleanUsername && !cleanEmail) throw new Error('Email atau Username wajib diisi.');
   if (!userPayload.displayName?.trim()) throw new Error('Nama lengkap wajib diisi.');
+  if (!roles.length) throw new Error('Pilih minimal satu role untuk pengguna.');
+
+  // Validasi anti-duplikat Email & NIP di seluruh pengguna
+  const allExisting = await listUsers();
+  const currentUid = userPayload.uid || '';
+  const currentEmailLower = String(userPayload.originalEmail || '').trim().toLowerCase();
+
+  const isSameRecord = (u) => {
+    if (currentUid && u.uid === currentUid) return true;
+    if (currentEmailLower && String(u.email || '').trim().toLowerCase() === currentEmailLower) return true;
+    return false;
+  };
+
+  if (cleanEmail) {
+    const dupEmail = allExisting.find(
+      (u) => !isSameRecord(u) && String(u.email || '').trim().toLowerCase() === cleanEmail
+    );
+    if (dupEmail) {
+      throw new Error(
+        `Email "${cleanEmail}" sudah terdaftar atas nama ${dupEmail.displayName || dupEmail.username}. Email tidak boleh duplikat.`
+      );
+    }
+  }
+
+  if (cleanNip) {
+    const dupNip = allExisting.find(
+      (u) => !isSameRecord(u) && String(u.nip || '').trim() === cleanNip
+    );
+    if (dupNip) {
+      throw new Error(
+        `NIP "${cleanNip}" sudah terdaftar atas nama ${dupNip.displayName || dupNip.username}. NIP tidak boleh duplikat.`
+      );
+    }
+  }
 
   if (isFirebaseConfigured && db) {
-    const uid = userPayload.uid || cleanUsername;
     const data = {
       username: cleanUsername,
+      email: cleanEmail,
       displayName: userPayload.displayName.trim(),
-      nip: String(userPayload.nip || '').trim(),
-      role: userPayload.role || 'supervisor',
+      nip: cleanNip,
+      role: roles[0],
+      roles,
       units: Array.isArray(userPayload.units) ? userPayload.units : [],
       active: userPayload.active !== false,
       updatedAt: serverTimestamp()
     };
-    await setDoc(doc(db, 'users', uid), data, { merge: true });
-    return { uid, ...data };
+
+    const isEditingRealUser =
+      Boolean(userPayload.uid) && !String(userPayload.uid).startsWith('invite:');
+
+    if (isEditingRealUser) {
+      await setDoc(doc(db, 'users', userPayload.uid), data, { merge: true });
+      if (cleanEmail) {
+        await setDoc(doc(db, 'user_invites', cleanEmail), data, { merge: true });
+      }
+      if (currentEmailLower && currentEmailLower !== cleanEmail) {
+        try {
+          await deleteDoc(doc(db, 'user_invites', currentEmailLower));
+        } catch {
+          // Abaikan
+        }
+      }
+      return { uid: userPayload.uid, ...data };
+    }
+
+    // User baru / edit undangan: simpan berdasarkan Email Google di user_invites/{email}
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      throw new Error('Masukkan Email Google yang valid (contoh: nama@gmail.com) agar user dapat langsung login dengan Google.');
+    }
+    await setDoc(doc(db, 'user_invites', cleanEmail), data, { merge: true });
+    if (currentEmailLower && currentEmailLower !== cleanEmail) {
+      try {
+        await deleteDoc(doc(db, 'user_invites', currentEmailLower));
+      } catch {
+        // Abaikan
+      }
+    }
+    return { uid: `invite:${cleanEmail}`, inviteId: cleanEmail, isInvite: true, ...data };
   }
 
   const users = readLocalUsers();
@@ -338,9 +687,11 @@ export async function saveUserProfile(userPayload) {
     users[existingIdx] = {
       ...users[existingIdx],
       username: cleanUsername,
+      email: cleanEmail,
       displayName: userPayload.displayName.trim(),
-      nip: String(userPayload.nip || '').trim(),
-      role: userPayload.role || 'supervisor',
+      nip: cleanNip,
+      role: roles[0],
+      roles,
       units: Array.isArray(userPayload.units) ? userPayload.units : [],
       active: userPayload.active !== false,
       ...(userPayload.password ? { password: userPayload.password } : {}),
@@ -356,10 +707,12 @@ export async function saveUserProfile(userPayload) {
   const newUser = {
     uid: `local-${Date.now()}`,
     username: cleanUsername,
+    email: cleanEmail,
     password: userPayload.password,
     displayName: userPayload.displayName.trim(),
-    nip: String(userPayload.nip || '').trim(),
-    role: userPayload.role || 'supervisor',
+    nip: cleanNip,
+    role: roles[0],
+    roles,
     units: Array.isArray(userPayload.units) ? userPayload.units : [],
     active: userPayload.active !== false,
     updatedAt: new Date().toISOString()
@@ -367,4 +720,33 @@ export async function saveUserProfile(userPayload) {
   users.push(newUser);
   writeLocalUsers(users);
   return sanitizeUserForSession(newUser);
+}
+
+export async function deleteUserProfile(targetUser, currentUser) {
+  if (!targetUser) return;
+  if (targetUser.uid === currentUser?.uid) {
+    throw new Error('Tidak dapat menghapus akun yang sedang Anda gunakan.');
+  }
+
+  if (isFirebaseConfigured && db) {
+    const emailLower = String(targetUser.email || targetUser.inviteId || '').trim().toLowerCase();
+    if (targetUser.isInvite && emailLower) {
+      await deleteDoc(doc(db, 'user_invites', emailLower));
+      return;
+    }
+    if (targetUser.uid && !String(targetUser.uid).startsWith('invite:')) {
+      await deleteDoc(doc(db, 'users', targetUser.uid));
+    }
+    if (emailLower) {
+      try {
+        await deleteDoc(doc(db, 'user_invites', emailLower));
+      } catch {
+        // Abaikan jika tidak ada dokumen invite
+      }
+    }
+    return;
+  }
+
+  const users = readLocalUsers().filter((u) => u.uid !== targetUser.uid);
+  writeLocalUsers(users);
 }

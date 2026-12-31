@@ -6,7 +6,8 @@ export function buildWhatsAppText(report) {
   const lines = [
     `*LAPORAN SUPERVISOR SHIFT — ${report.unit || report.unitId}*`,
     `Tanggal: ${formatDateID(report.date)} | Shift: ${report.shift}`,
-    `Waktu Lapor: ${report.reportTime || '-'} | Supervisor: ${report.supervisor?.name || '-'}`,
+    `Waktu Lapor: ${report.reportTime || '-'}`,
+    `Pembuat Laporan: ${report.supervisor?.name || '-'}`,
     '',
     '*A. KONDISI UMUM*',
     `- Kebersihan: ${report.conditions?.cleanliness || '-'}`,
@@ -55,7 +56,17 @@ export function buildWhatsAppText(report) {
     });
   }
 
-  lines.push('', '*F. HANDOVER SHIFT BERIKUTNYA*', report.handover || '-');
+  lines.push(
+    '',
+    '*F. HANDOVER SHIFT BERIKUTNYA*',
+    report.handover || '-',
+    '',
+    `Pembuat Laporan: ${report.supervisor?.name || '-'}`,
+    `Penerima Shift Berikutnya: ${report.validation?.receiverName || '-'}`
+  );
+  if (report.validation?.managerName) {
+    lines.push(`Koordinator / Ka.Ru: ${report.validation.managerName}`);
+  }
   return lines.join('\n');
 }
 
@@ -86,7 +97,11 @@ export async function copyToClipboard(text) {
 }
 
 function csvEscape(val) {
-  const s = val === null || val === undefined ? '' : String(val);
+  let s = val === null || val === undefined ? '' : String(val);
+  // Cegah CSV Formula Injection saat dibuka di Excel/spreadsheet
+  if (/^[=+@\t\r]|^-.+/.test(s)) {
+    s = `'${s}`;
+  }
   if (/[",\r\n]/.test(s)) {
     return `"${s.replace(/"/g, '""')}"`;
   }
@@ -184,6 +199,59 @@ export function downloadReportsListCsv(reports, filename = 'riwayat-laporan-shif
   triggerCsvDownload(filename, rows);
 }
 
+export function buildMissingReminderWhatsAppText({
+  date,
+  shiftCode,
+  missingByShift,
+  scheduledByShift = {}
+}) {
+  const lines = [
+    `*PENGINGAT LAPORAN SUPERVISOR SHIFT*`,
+    `Tanggal: ${formatDateID(date)}`
+  ];
+
+  const shiftLabels = {
+    P: 'Shift Pagi (P)',
+    S: 'Shift Siang (S)',
+    M: 'Shift Malam (M)'
+  };
+
+  const targetShifts = shiftCode === 'ALL' ? ['P', 'S', 'M'] : [shiftCode];
+  let totalMissing = 0;
+
+  for (const code of targetShifts) {
+    const list = missingByShift[code] || [];
+    totalMissing += list.length;
+    const spvNote = scheduledByShift[code] ? ` — Jaga: ${scheduledByShift[code]}` : '';
+    lines.push('', `*${shiftLabels[code]}${spvNote} — Belum Lapor (${list.length} ruangan):*`);
+    if (list.length === 0) {
+      lines.push('- Semua ruangan sudah melapor. Terima kasih!');
+    } else {
+      list.forEach((u, idx) => {
+        lines.push(`${idx + 1}. ${u.name}`);
+      });
+    }
+  }
+
+  if (totalMissing > 0) {
+    lines.push('', 'Mohon kesediaan Supervisor terkait untuk segera melengkapi laporan shift. Terima kasih.');
+  }
+  return lines.join('\n');
+}
+
+export function downloadJsonBackup(payload, filename = 'backup-laporan-supervisor.json') {
+  const json = JSON.stringify(payload, null, 2);
+  const blob = new Blob([json], { type: 'application/json;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
 export function downloadYearlyRecapCsv(monthlyRows, year, unitLabel) {
   const rows = [
     [`REKAP TAHUNAN ${year} — ${unitLabel}`],
@@ -204,4 +272,22 @@ export function downloadYearlyRecapCsv(monthlyRows, year, unitLabel) {
     ]);
   }
   triggerCsvDownload(`rekap-tahunan_${year}_${unitLabel.replace(/\s+/g, '-').toLowerCase()}.csv`, rows);
+}
+
+export function downloadAuditLogsCsv(logs, filename = 'audit-log-aktivitas.csv') {
+  const rows = [
+    ['Waktu', 'Petugas', 'Role', 'Aksi', 'Target', 'Keterangan']
+  ];
+  for (const l of logs || []) {
+    const dt = l.timestamp ? new Date(l.timestamp).toLocaleString('id-ID') : '-';
+    rows.push([
+      dt,
+      l.actorName || '-',
+      l.actorRole || '-',
+      l.action || '-',
+      l.target || '-',
+      l.detail || '-'
+    ]);
+  }
+  triggerCsvDownload(filename, rows);
 }

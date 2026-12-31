@@ -7,36 +7,163 @@ service cloud.firestore {
     function userDoc() {
       return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
     }
-    function hasRole(roles) {
-      return isSignedIn() && userDoc().active == true && userDoc().role in roles;
+    function isActiveUser() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && userDoc().active == true
+        && userDoc().role != 'guest';
+    }
+    function hasRole(allowedRoles) {
+      return isActiveUser()
+        && (
+          userDoc().role in allowedRoles
+          || ('roles' in userDoc() && userDoc().roles.hasAny(allowedRoles))
+        );
     }
     function canAccessUnit(unitId) {
       return hasRole(['admin', 'manajemen'])
-        || (isSignedIn() && userDoc().active == true && unitId in userDoc().units);
+        || (isActiveUser() && unitId in userDoc().units);
+    }
+    function authEmailLower() {
+      return request.auth.token.email != null ? request.auth.token.email.lower() : '';
+    }
+    function invitePath() {
+      return /databases/$(database)/documents/user_invites/$(authEmailLower());
+    }
+    function regTokenPath(tokenId) {
+      return /databases/$(database)/documents/registration_tokens/$(tokenId);
     }
 
-    match /users/{uid} {
-      allow read: if isSignedIn() && (request.auth.uid == uid || hasRole(['admin', 'karu', 'manajemen']));
+    match /registration_tokens/{tokenId} {
+      // Publik hanya bisa membaca 1 token spesifik (get) via link registrasi, tidak bisa list semua token
+      allow get: if true;
+      allow list, create, delete: if hasRole(['admin']);
+      allow update: if hasRole(['admin'])
+        || (isSignedIn()
+            && resource.data.active == true
+            && resource.data.usedCount < resource.data.quota
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['usedCount', 'updatedAt'])
+            && request.resource.data.usedCount == resource.data.usedCount + 1);
+    }
+
+    match /user_invites/{email} {
+      allow read: if isSignedIn() && (authEmailLower() == email || hasRole(['admin']));
       allow write: if hasRole(['admin']);
     }
 
+    match /users/{uid} {
+      allow read: if (isSignedIn() && request.auth.uid == uid)
+        || hasRole(['supervisor', 'cleaner', 'asper', 'pramu_saji', 'porter', 'keamanan', 'karu', 'manajemen', 'admin']);
+      allow create: if hasRole(['admin'])
+        || (isSignedIn()
+            && request.auth.uid == uid
+            && authEmailLower() != ''
+            && request.auth.token.email_verified == true
+            && exists(invitePath())
+            && get(invitePath()).data.active == true
+            && request.resource.data.role == get(invitePath()).data.role
+            && (!('roles' in get(invitePath()).data) || request.resource.data.roles == get(invitePath()).data.roles)
+            && request.resource.data.units == get(invitePath()).data.units
+            && request.resource.data.active == true)
+        || (isSignedIn()
+            && request.auth.uid == uid
+            && request.resource.data.role == 'guest'
+            && request.resource.data.roles == ['guest']
+            && request.resource.data.approvalStatus == 'pending'
+            && request.resource.data.active == true
+            && request.resource.data.units == []
+            && request.resource.data.registrationTokenId is string
+            && exists(regTokenPath(request.resource.data.registrationTokenId))
+            && get(regTokenPath(request.resource.data.registrationTokenId)).data.active == true
+            && get(regTokenPath(request.resource.data.registrationTokenId)).data.usedCount < get(regTokenPath(request.resource.data.registrationTokenId)).data.quota
+            && request.resource.data.requestedRole == get(regTokenPath(request.resource.data.registrationTokenId)).data.roleId);
+      allow update, delete: if hasRole(['admin']);
+    }
+
+    function isAssignedInRoster(dateId, shiftCode, unitId) {
+      return isActiveUser()
+        && exists(/databases/$(database)/documents/shift_rosters/$(dateId))
+        && 'assignments' in get(/databases/$(database)/documents/shift_rosters/$(dateId)).data
+        && shiftCode in get(/databases/$(database)/documents/shift_rosters/$(dateId)).data.assignments
+        && unitId in get(/databases/$(database)/documents/shift_rosters/$(dateId)).data.assignments[shiftCode]
+        && get(/databases/$(database)/documents/shift_rosters/$(dateId)).data.assignments[shiftCode][unitId].uid == request.auth.uid;
+    }
+
     match /shift_reports/{reportId} {
-      allow read: if canAccessUnit(resource.data.unitId);
-      allow create: if hasRole(['supervisor', 'karu', 'admin'])
-        && canAccessUnit(request.resource.data.unitId)
-        && request.resource.data.supervisor.uid == request.auth.uid;
+      allow read: if canAccessUnit(resource.data.unitId)
+        || (hasRole(['supervisor', 'karu']) && resource.data.supervisor.uid == request.auth.uid);
+      allow create: if hasRole(['admin'])
+        || (hasRole(['karu'])
+            && request.resource.data.supervisor.uid == request.auth.uid
+            && (canAccessUnit(request.resource.data.unitId)
+                || isAssignedInRoster(request.resource.data.date, request.resource.data.shiftCode, request.resource.data.unitId)))
+        || (hasRole(['supervisor'])
+            && request.resource.data.supervisor.uid == request.auth.uid
+            && request.resource.data.validation.locked == false
+            && request.resource.data.validation.approvedByUid == null
+            && (canAccessUnit(request.resource.data.unitId)
+                || isAssignedInRoster(request.resource.data.date, request.resource.data.shiftCode, request.resource.data.unitId)));
       allow update: if hasRole(['admin'])
         || (hasRole(['karu']) && canAccessUnit(resource.data.unitId))
         || (hasRole(['supervisor'])
-            && canAccessUnit(resource.data.unitId)
             && resource.data.supervisor.uid == request.auth.uid
-            && resource.data.validation.locked == false);
+            && resource.data.validation.locked == false
+            && request.resource.data.supervisor.uid == resource.data.supervisor.uid
+            && request.resource.data.unitId == resource.data.unitId
+            && request.resource.data.date == resource.data.date
+            && request.resource.data.shiftCode == resource.data.shiftCode
+            && request.resource.data.validation.locked == false
+            && request.resource.data.validation.approvedByUid == resource.data.validation.approvedByUid
+            && request.resource.data.validation.approvedAt == resource.data.validation.approvedAt);
       allow delete: if hasRole(['admin']);
     }
 
     match /unit_configs/{unitId} {
-      allow read: if isSignedIn();
+      allow read: if isActiveUser();
       allow write: if hasRole(['admin']);
+    }
+
+    match /installations/{installationId} {
+      allow read: if isActiveUser();
+      allow write: if hasRole(['admin']);
+    }
+
+    match /roles/{roleId} {
+      allow read: if isActiveUser();
+      allow write: if hasRole(['admin']);
+    }
+
+    match /app_settings/{docId} {
+      allow read: if isActiveUser();
+      allow write: if hasRole(['admin']);
+    }
+
+    match /audit_logs/{logId} {
+      allow read: if hasRole(['admin']);
+      allow create: if isActiveUser()
+        && request.resource.data.actorUid == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    match /shift_rosters/{dateId} {
+      allow read: if isActiveUser();
+      allow create, delete: if hasRole(['admin', 'karu']);
+      allow update: if hasRole(['admin', 'karu'])
+        || (hasRole(['supervisor'])
+            && (!('roleId' in resource.data) || resource.data.roleId == 'supervisor')
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['assignments', 'updatedAt', 'serverUpdatedAt']));
+    }
+
+    match /files/{fileId} {
+      allow read: if isActiveUser();
+      allow create: if isActiveUser()
+        && request.resource.data.uploadedBy.uid == request.auth.uid;
+      allow update: if hasRole(['admin'])
+        || (isActiveUser()
+            && resource.data.uploadedBy.uid == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['entityId', 'updatedAt']));
+      allow delete: if hasRole(['admin'])
+        || (isActiveUser() && resource.data.uploadedBy.uid == request.auth.uid);
     }
   }
 }

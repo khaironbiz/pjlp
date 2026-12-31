@@ -50,8 +50,9 @@ function destroyCharts() {
 }
 
 export function renderReportView(container, state, callbacks) {
-  const { currentUser, units } = state;
+  const { currentUser, units, installations = [] } = state;
   const fullAccess = isFullAccessRole(currentUser.role);
+  const installationsMap = Object.fromEntries(installations.map((i) => [i.installationId, i]));
   const allowedUnits = fullAccess
     ? units
     : units.filter((u) => (currentUser.units || []).includes(u.unitId));
@@ -61,10 +62,17 @@ export function renderReportView(container, state, callbacks) {
     mode: 'monthly', // 'monthly' | 'yearly'
     year: now.getFullYear(),
     month: now.getMonth() + 1,
+    installationId: 'ALL',
     unitId: fullAccess ? 'ALL' : allowedUnits[0]?.unitId || ''
   };
 
   let currentReports = [];
+
+  function getScopedUnits() {
+    if (!fullAccess || filter.installationId === 'ALL') return allowedUnits;
+    if (filter.installationId === 'NONE') return allowedUnits.filter((u) => !u.installationId);
+    return allowedUnits.filter((u) => u.installationId === filter.installationId);
+  }
 
   async function loadAndRenderData() {
     const bodyEl = container.querySelector('#report-content');
@@ -72,7 +80,7 @@ export function renderReportView(container, state, callbacks) {
     bodyEl.innerHTML = `<div class="card p-8 text-center text-sm text-slate-500">Memuat data rekap...</div>`;
 
     try {
-      currentReports = await queryShiftReports(
+      let fetched = await queryShiftReports(
         {
           unitId: filter.unitId,
           year: filter.year,
@@ -80,6 +88,11 @@ export function renderReportView(container, state, callbacks) {
         },
         currentUser
       );
+      if (fullAccess && filter.installationId !== 'ALL' && filter.unitId === 'ALL') {
+        const allowedUnitIds = new Set(getScopedUnits().map((u) => u.unitId));
+        fetched = fetched.filter((r) => allowedUnitIds.has(r.unitId));
+      }
+      currentReports = fetched;
     } catch (err) {
       bodyEl.innerHTML = `<div class="card p-6 text-sm text-rose-700 bg-rose-50">${escapeHtml(err?.message || 'Gagal memuat rekap.')}</div>`;
       return;
@@ -89,11 +102,21 @@ export function renderReportView(container, state, callbacks) {
 
     const agg = aggregateReports(currentReports);
     const unitsMap = Object.fromEntries(units.map((u) => [u.unitId, u]));
-    const unitComparison = filter.unitId === 'ALL' && fullAccess ? aggregateByUnit(currentReports, unitsMap) : [];
+    const scopedUnits = getScopedUnits();
+    const scopedUnitsMap = Object.fromEntries(scopedUnits.map((u) => [u.unitId, u]));
+    const unitComparison = filter.unitId === 'ALL' && fullAccess ? aggregateByUnit(currentReports, scopedUnitsMap) : [];
     const monthlyRows = filter.mode === 'yearly' ? aggregateByMonth(currentReports) : [];
+    const instLabel =
+      filter.installationId === 'ALL'
+        ? ''
+        : filter.installationId === 'NONE'
+          ? 'Tanpa Instalasi'
+          : installationsMap[filter.installationId]?.name || filter.installationId;
     const unitLabel =
       filter.unitId === 'ALL'
-        ? `Semua Ruangan (${units.filter((u) => u.active !== false).length} Unit)`
+        ? instLabel
+          ? `${instLabel} (${scopedUnits.filter((u) => u.active !== false).length} Ruangan)`
+          : `Semua Ruangan (${units.filter((u) => u.active !== false).length} Unit)`
         : unitsMap[filter.unitId]?.name || filter.unitId;
     const periodLabel =
       filter.mode === 'monthly'
@@ -468,6 +491,25 @@ export function renderReportView(container, state, callbacks) {
           </select>
         </div>
 
+        ${
+          fullAccess && installations.length > 0
+            ? `<div class="min-w-[200px]">
+                <label class="label-field">Instalasi</label>
+                <select id="recap-installation" class="input-field">
+                  <option value="ALL">Semua Instalasi</option>
+                  ${installations
+                    .filter((i) => i.active !== false)
+                    .map(
+                      (i) =>
+                        `<option value="${escapeHtml(i.installationId)}" ${i.installationId === filter.installationId ? 'selected' : ''}>${escapeHtml(i.name)}</option>`
+                    )
+                    .join('')}
+                  <option value="NONE">Belum Ada Instalasi</option>
+                </select>
+              </div>`
+            : ''
+        }
+
         <div class="flex-1 min-w-[200px]">
           <label class="label-field">Ruangan</label>
           <select id="recap-unit" class="input-field">
@@ -514,6 +556,21 @@ export function renderReportView(container, state, callbacks) {
   });
   container.querySelector('#recap-month').addEventListener('change', (e) => {
     filter.month = Number(e.target.value);
+    loadAndRenderData();
+  });
+  container.querySelector('#recap-installation')?.addEventListener('change', (e) => {
+    filter.installationId = e.target.value || 'ALL';
+    filter.unitId = 'ALL';
+    const unitSel = container.querySelector('#recap-unit');
+    if (unitSel) {
+      const scoped = getScopedUnits();
+      unitSel.innerHTML =
+        `<option value="ALL">Semua Ruangan (${scoped.filter((u) => u.active !== false).length} Unit)</option>` +
+        scoped
+          .map((u) => `<option value="${escapeHtml(u.unitId)}">${escapeHtml(u.name)}</option>`)
+          .join('');
+      unitSel.value = 'ALL';
+    }
     loadAndRenderData();
   });
   container.querySelector('#recap-unit').addEventListener('change', (e) => {

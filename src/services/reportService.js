@@ -13,8 +13,11 @@ import {
 import { db, isFirebaseConfigured } from '../firebase.js';
 import { DEFAULT_UNITS } from '../data/defaultUnits.js';
 import { computeReportMetrics, normalizeSdmRow } from '../utils/kpi.js';
-import { getShiftLabel, getTodayISO } from '../utils/format.js';
+import { formatDateID, getShiftLabel, getTodayISO } from '../utils/format.js';
+import { getShiftInputWindow, getShiftSchedules } from './adminService.js';
 import { isFullAccessRole } from './authService.js';
+import { attachFilesToEntity } from './fileService.js';
+import { getRosterByDate, getUserScheduledShifts } from './rosterService.js';
 
 const LOCAL_UNITS_KEY = 'pjlp_local_units_v1';
 const LOCAL_REPORTS_KEY = 'pjlp_local_reports_v1';
@@ -258,6 +261,7 @@ export async function saveUnitConfig(unitConfig) {
     unitId: cleanId,
     name: unitConfig.name.trim(),
     group: String(unitConfig.group || 'Pelayanan Umum').trim(),
+    installationId: String(unitConfig.installationId || '').trim(),
     active: unitConfig.active !== false,
     sdmCategories: Array.isArray(unitConfig.sdmCategories) && unitConfig.sdmCategories.length > 0
       ? unitConfig.sdmCategories
@@ -308,13 +312,77 @@ export async function saveShiftReport(reportInput, currentUser) {
   if (!reportInput.unitId) throw new Error('Ruangan wajib dipilih.');
   if (!reportInput.shiftCode) throw new Error('Shift wajib dipilih.');
 
+  // Validasi Roster Jaga & Penugasan Ruangan: selain Admin, hanya user yang terjadwal jaga di roster
+  // DAN sudah mengambil penugasan ruangan tersebut pada shift hari itu yang boleh input laporan
+  if (currentUser.role !== 'admin') {
+    const rosterDoc = await getRosterByDate(reportInput.date);
+    const scheduledShifts = getUserScheduledShifts(rosterDoc, currentUser.uid);
+    if (!scheduledShifts.includes(reportInput.shiftCode)) {
+      throw new Error(
+        `Anda tidak terjadwal jaga di Roster pada tanggal ${formatDateID(reportInput.date)} shift ${getShiftLabel(reportInput.shiftCode)}. Hanya petugas yang berjaga di roster (atau Admin) yang dapat menginput laporan.`
+      );
+    }
+    const shiftAssignments = rosterDoc?.assignments?.[reportInput.shiftCode] || {};
+    const assignedOwner = shiftAssignments[reportInput.unitId];
+    if (!assignedOwner || assignedOwner.uid !== currentUser.uid) {
+      throw new Error(
+        `Ruangan "${reportInput.unit || reportInput.unitId}" belum masuk dalam penugasan supervisi Anda pada tanggal ${formatDateID(reportInput.date)} shift ${getShiftLabel(reportInput.shiftCode)}. Silakan centang ruangan tersebut di menu Roster Jaga terlebih dahulu.`
+      );
+    }
+
+    // Validasi Jam Kerja Shift: input mulai jam masuk shift sampai 2 jam setelah keluar shift
+    const shiftSchedules = await getShiftSchedules();
+    const win = getShiftInputWindow(reportInput.date, reportInput.shiftCode, shiftSchedules);
+    if (win.valid && !win.isOpen) {
+      const deadlineStr = win.deadlineCrossesDay
+        ? `${win.deadlineTime} (${formatDateID(win.deadlineDateISO)})`
+        : win.deadlineTime;
+      if (win.status === 'before') {
+        throw new Error(
+          `Belum masuk waktu input laporan! Shift ${win.label} (${win.startTime}–${win.endTime}) tanggal ${formatDateID(reportInput.date)} baru dapat diinput mulai pukul ${win.startTime} sampai ${deadlineStr} (2 jam setelah keluar shift).`
+        );
+      }
+      throw new Error(
+        `Waktu input laporan telah berakhir! Batas input untuk Shift ${win.label} (${win.startTime}–${win.endTime}) tanggal ${formatDateID(reportInput.date)} adalah pukul ${deadlineStr} (2 jam setelah keluar shift).`
+      );
+    }
+  }
+
   const [yStr, mStr] = reportInput.date.split('-');
   const year = Number(yStr);
   const month = Number(mStr);
   const normalizedSdm = (reportInput.sdm || []).map(normalizeSdmRow);
 
+  const supervisorObj = reportInput.supervisor?.uid
+    ? reportInput.supervisor
+    : {
+        uid: currentUser.uid,
+        name: reportInput.supervisor?.name || currentUser.displayName || currentUser.username,
+        nip: reportInput.supervisor?.nip || currentUser.nip || ''
+      };
+
+  // Validasi anti-duplikat berdasarkan: ruangan (unitId), tanggal (date), shift (shiftCode), dan pembuat laporan (supervisor.uid)
+  const existingSameScope = await queryShiftReports(
+    { unitId: reportInput.unitId, year, month },
+    currentUser
+  );
+  const duplicate = existingSameScope.find(
+    (r) =>
+      r.id !== reportInput.id &&
+      r.unitId === reportInput.unitId &&
+      r.date === reportInput.date &&
+      r.shiftCode === reportInput.shiftCode &&
+      r.supervisor?.uid === supervisorObj.uid
+  );
+  if (duplicate) {
+    throw new Error(
+      `Laporan duplikat! Laporan untuk ruangan ${reportInput.unit || reportInput.unitId}, tanggal ${formatDateID(reportInput.date)}, shift ${getShiftLabel(reportInput.shiftCode)} oleh ${supervisorObj.name} sudah ada. Silakan edit dari menu Riwayat.`
+    );
+  }
+
   const reportId =
-    reportInput.id || `${reportInput.unitId}_${reportInput.date}_${reportInput.shiftCode}`;
+    reportInput.id ||
+    `${reportInput.unitId}_${reportInput.date}_${reportInput.shiftCode}_${supervisorObj.uid}`;
 
   const baseDoc = {
     id: reportId,
@@ -326,13 +394,7 @@ export async function saveShiftReport(reportInput, currentUser) {
     unitId: reportInput.unitId,
     unit: reportInput.unit || reportInput.unitId,
     reportTime: reportInput.reportTime || '',
-    supervisor: reportInput.supervisor?.uid
-      ? reportInput.supervisor
-      : {
-          uid: currentUser.uid,
-          name: reportInput.supervisor?.name || currentUser.displayName || currentUser.username,
-          nip: reportInput.supervisor?.nip || currentUser.nip || ''
-        },
+    supervisor: supervisorObj,
     conditions: {
       cleanliness: reportInput.conditions?.cleanliness || 'Bersih',
       facility: reportInput.conditions?.facility || 'Tidak Ada Kerusakan',
@@ -346,7 +408,15 @@ export async function saveShiftReport(reportInput, currentUser) {
       note: String(reportInput.briefing?.note || '').trim()
     },
     checklist: Array.isArray(reportInput.checklist) ? reportInput.checklist : [],
-    findings: Array.isArray(reportInput.findings) ? reportInput.findings : [],
+    findings: Array.isArray(reportInput.findings)
+      ? reportInput.findings.map((f) => {
+          const cleanFinding = { ...f };
+          if (cleanFinding.photoFileId) {
+            delete cleanFinding.photoDataUrl;
+          }
+          return cleanFinding;
+        })
+      : [],
     handover: String(reportInput.handover || '').trim(),
     validation: {
       receiverName: String(reportInput.validation?.receiverName || '').trim(),
@@ -367,6 +437,10 @@ export async function saveShiftReport(reportInput, currentUser) {
       ...(reportInput.createdAt ? {} : { createdAt: serverTimestamp() })
     };
     await setDoc(ref, firestoreData, { merge: true });
+    const linkedFileIds = baseDoc.findings.map((f) => f.photoFileId).filter(Boolean);
+    if (linkedFileIds.length > 0) {
+      attachFilesToEntity(linkedFileIds, reportId).catch(() => {});
+    }
     return baseDoc;
   }
 
@@ -384,6 +458,10 @@ export async function saveShiftReport(reportInput, currentUser) {
     reports.unshift(saved);
   }
   writeLocalReports(reports);
+  const linkedFileIds = baseDoc.findings.map((f) => f.photoFileId).filter(Boolean);
+  if (linkedFileIds.length > 0) {
+    attachFilesToEntity(linkedFileIds, reportId).catch(() => {});
+  }
   return saved;
 }
 
@@ -411,7 +489,9 @@ export async function queryShiftReports({ unitId = 'ALL', year = null, month = n
 
     if (!isFullAccessRole(currentUser.role)) {
       const allowed = new Set(currentUser.units || []);
-      results = results.filter((r) => allowed.has(r.unitId));
+      results = results.filter(
+        (r) => allowed.has(r.unitId) || r.supervisor?.uid === currentUser.uid
+      );
     }
     return results;
   }
@@ -420,7 +500,9 @@ export async function queryShiftReports({ unitId = 'ALL', year = null, month = n
   let reports = readLocalReports();
   if (!isFullAccessRole(currentUser.role)) {
     const allowed = new Set(currentUser.units || []);
-    reports = reports.filter((r) => allowed.has(r.unitId));
+    reports = reports.filter(
+      (r) => allowed.has(r.unitId) || r.supervisor?.uid === currentUser.uid
+    );
   }
   if (unitId && unitId !== 'ALL') {
     reports = reports.filter((r) => r.unitId === unitId);
@@ -432,6 +514,52 @@ export async function queryShiftReports({ unitId = 'ALL', year = null, month = n
     reports = reports.filter((r) => Number(r.month) === Number(month));
   }
   return reports.sort((a, b) => String(b.date).localeCompare(String(a.date)));
+}
+
+const SHIFT_RANK = { P: 1, S: 2, M: 3 };
+
+export async function getLatestReportForUnit(unitId, excludeReportId, currentUser) {
+  if (!unitId || !currentUser) return null;
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = now.getMonth() + 1;
+
+  let candidates = await queryShiftReports({ unitId, year: y, month: m }, currentUser);
+  if (excludeReportId) {
+    candidates = candidates.filter((r) => r.id !== excludeReportId);
+  }
+  if (candidates.length === 0) {
+    const prevM = m === 1 ? 12 : m - 1;
+    const prevY = m === 1 ? y - 1 : y;
+    candidates = await queryShiftReports({ unitId, year: prevY, month: prevM }, currentUser);
+    if (excludeReportId) {
+      candidates = candidates.filter((r) => r.id !== excludeReportId);
+    }
+  }
+  if (candidates.length === 0) return null;
+
+  candidates.sort((a, b) => {
+    const cmp = String(b.date).localeCompare(String(a.date));
+    if (cmp !== 0) return cmp;
+    return (SHIFT_RANK[b.shiftCode] || 0) - (SHIFT_RANK[a.shiftCode] || 0);
+  });
+  return candidates[0];
+}
+
+export async function getSubmittedUnitsForDateShift(date, shiftCode, currentUser) {
+  if (!date || !shiftCode || !currentUser) return new Set();
+  const [yStr, mStr] = date.split('-');
+  const reports = await queryShiftReports(
+    { unitId: 'ALL', year: Number(yStr), month: Number(mStr) },
+    currentUser
+  );
+  const doneSet = new Set();
+  for (const r of reports) {
+    if (r.date === date && r.shiftCode === shiftCode) {
+      doneSet.add(r.unitId);
+    }
+  }
+  return doneSet;
 }
 
 export async function setReportLockStatus(reportId, locked, currentUser) {
@@ -457,6 +585,15 @@ export async function setReportLockStatus(reportId, locked, currentUser) {
     reports[idx].updatedAt = nowIso;
     writeLocalReports(reports);
   }
+}
+
+export async function bulkLockReports(reportIds, locked, currentUser) {
+  let count = 0;
+  for (const id of reportIds) {
+    await setReportLockStatus(id, locked, currentUser);
+    count += 1;
+  }
+  return count;
 }
 
 export async function deleteShiftReport(reportId) {

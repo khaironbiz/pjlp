@@ -16,7 +16,7 @@
       "fields": [
         { "fieldPath": "unitId", "order": "ASCENDING" },
         { "fieldPath": "year", "order": "ASCENDING" },
-        { "fieldPath": "date", "order": "ASCENDING" }
+        { "fieldPath": "date", "order": "DESCENDING" }
       ]
     },
     {
@@ -33,7 +33,7 @@
       "queryScope": "COLLECTION",
       "fields": [
         { "fieldPath": "year", "order": "ASCENDING" },
-        { "fieldPath": "date", "order": "ASCENDING" }
+        { "fieldPath": "date", "order": "DESCENDING" }
       ]
     }
   ],

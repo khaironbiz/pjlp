@@ -5,11 +5,111 @@ export const DEFAULT_SDM_CATEGORIES = [
   { id: 'nonasper', label: 'SDM Non-Asper (Porter / Pramusaji)' }
 ];
 
+export const DEFAULT_INSTALLATIONS = [
+  {
+    installationId: 'inst-gawat-darurat',
+    name: 'Instalasi Gawat Darurat',
+    code: 'IGD',
+    headName: '',
+    description: 'Pelayanan kegawatdaruratan 24 jam',
+    active: true
+  },
+  {
+    installationId: 'inst-rawat-intensif',
+    name: 'Instalasi Rawat Intensif',
+    code: 'IRI',
+    headName: '',
+    description: 'Perawatan intensif (ICU, HCU / Stroke Unit)',
+    active: true
+  },
+  {
+    installationId: 'inst-bedah-sentral',
+    name: 'Instalasi Bedah Sentral',
+    code: 'IBS',
+    headName: '',
+    description: 'Layanan kamar operasi dan tindakan bedah',
+    active: true
+  },
+  {
+    installationId: 'inst-rawat-inap',
+    name: 'Instalasi Rawat Inap',
+    code: 'IRNA',
+    headName: '',
+    description: 'Seluruh gedung dan kelas perawatan rawat inap',
+    active: true
+  },
+  {
+    installationId: 'inst-rawat-jalan',
+    name: 'Instalasi Rawat Jalan',
+    code: 'IRJ',
+    headName: '',
+    description: 'Poliklinik rawat jalan',
+    active: true
+  },
+  {
+    installationId: 'inst-laboratorium',
+    name: 'Instalasi Laboratorium',
+    code: 'LAB',
+    headName: '',
+    description: 'Layanan penunjang laboratorium klinik',
+    active: true
+  },
+  {
+    installationId: 'inst-radiologi',
+    name: 'Instalasi Radiologi',
+    code: 'RAD',
+    headName: '',
+    description: 'Layanan pencitraan diagnostik',
+    active: true
+  },
+  {
+    installationId: 'inst-farmasi',
+    name: 'Instalasi Farmasi',
+    code: 'FARM',
+    headName: '',
+    description: 'Pengelolaan dan pelayanan kefarmasian',
+    active: true
+  },
+  {
+    installationId: 'inst-rehab-medik',
+    name: 'Instalasi Rehabilitasi Medik',
+    code: 'IRM',
+    headName: '',
+    description: 'Layanan fisioterapi dan rehabilitasi',
+    active: true
+  },
+  {
+    installationId: 'inst-gizi',
+    name: 'Instalasi Gizi',
+    code: 'GIZI',
+    headName: '',
+    description: 'Penyelenggaraan makanan dan nutrisi pasien',
+    active: true
+  },
+  {
+    installationId: 'inst-cssd-laundry',
+    name: 'Instalasi CSSD & Laundry',
+    code: 'CSSD',
+    headName: '',
+    description: 'Sterilisasi sentral dan pengelolaan linen',
+    active: true
+  },
+  {
+    installationId: 'inst-rekam-medis',
+    name: 'Instalasi Rekam Medis & Admisi',
+    code: 'RM',
+    headName: '',
+    description: 'Pendaftaran pasien dan manajemen rekam medis',
+    active: true
+  }
+];
+
 export const DEFAULT_UNITS = [
   {
     unitId: 'igd',
     name: 'IGD',
     group: 'Pelayanan Kritis',
+    installationId: 'inst-gawat-darurat',
     active: true,
     sdmCategories: DEFAULT_SDM_CATEGORIES,
     checklistItems: [
@@ -23,6 +123,7 @@ export const DEFAULT_UNITS = [
     unitId: 'icu',
     name: 'ICU',
     group: 'Pelayanan Kritis',
+    installationId: 'inst-rawat-intensif',
     active: true,
     sdmCategories: DEFAULT_SDM_CATEGORIES,
     checklistItems: [
@@ -36,6 +137,7 @@ export const DEFAULT_UNITS = [
     unitId: 'hcu',
     name: 'HCU / Stroke Unit',
     group: 'Pelayanan Kritis',
+    installationId: 'inst-rawat-intensif',
     active: true,
     sdmCategories: DEFAULT_SDM_CATEGORIES,
     checklistItems: [
@@ -49,6 +151,7 @@ export const DEFAULT_UNITS = [
     unitId: 'ok',
     name: 'Kamar Operasi (OK)',
     group: 'Pelayanan Kritis',
+    installationId: 'inst-bedah-sentral',
     active: true,
     sdmCategories: DEFAULT_SDM_CATEGORIES,
     checklistItems: [
@@ -62,6 +165,7 @@ export const DEFAULT_UNITS = [
     unitId: 'ranap-a',
     name: 'Rawat Inap Gedung A',
     group: 'Rawat Inap',
+    installationId: 'inst-rawat-inap',
     active: true,
     sdmCategories: DEFAULT_SDM_CATEGORIES,
     checklistItems: [
@@ -75,6 +179,7 @@ export const DEFAULT_UNITS = [
     unitId: 'ranap-b',
     name: 'Rawat Inap Gedung B',
     group: 'Rawat Inap',
+    installationId: 'inst-rawat-inap',
     active: true,
     sdmCategories: DEFAULT_SDM_CATEGORIES,
     checklistItems: [
@@ -88,6 +193,7 @@ export const DEFAULT_UNITS = [
     unitId: 'ranap-vip',
     name: 'Rawat Inap VIP / VVIP',
     group: 'Rawat Inap',
+    installationId: 'inst-rawat-inap',
     active: true,
     sdmCategories: DEFAULT_SDM_CATEGORIES,
     checklistItems: [
@@ -101,6 +207,7 @@ export const DEFAULT_UNITS = [
     unitId: 'rajal',
     name: 'Rawat Jalan / Poliklinik',
     group: 'Rawat Jalan',
+    installationId: 'inst-rawat-jalan',
     active: true,
     sdmCategories: DEFAULT_SDM_CATEGORIES,
     checklistItems: [
@@ -114,6 +221,7 @@ export const DEFAULT_UNITS = [
     unitId: 'lab',
     name: 'Laboratorium',
     group: 'Penunjang Medis',
+    installationId: 'inst-laboratorium',
     active: true,
     sdmCategories: DEFAULT_SDM_CATEGORIES,
     checklistItems: [
@@ -127,6 +235,7 @@ export const DEFAULT_UNITS = [
     unitId: 'radiologi',
     name: 'Radiologi',
     group: 'Penunjang Medis',
+    installationId: 'inst-radiologi',
     active: true,
     sdmCategories: DEFAULT_SDM_CATEGORIES,
     checklistItems: [
@@ -140,6 +249,7 @@ export const DEFAULT_UNITS = [
     unitId: 'farmasi',
     name: 'Farmasi',
     group: 'Penunjang Medis',
+    installationId: 'inst-farmasi',
     active: true,
     sdmCategories: DEFAULT_SDM_CATEGORIES,
     checklistItems: [
@@ -153,6 +263,7 @@ export const DEFAULT_UNITS = [
     unitId: 'rehab',
     name: 'Rehabilitasi Medik',
     group: 'Penunjang Medis',
+    installationId: 'inst-rehab-medik',
     active: true,
     sdmCategories: DEFAULT_SDM_CATEGORIES,
     checklistItems: [
@@ -166,6 +277,7 @@ export const DEFAULT_UNITS = [
     unitId: 'gizi',
     name: 'Instalasi Gizi',
     group: 'Penunjang Non-Medis',
+    installationId: 'inst-gizi',
     active: true,
     sdmCategories: DEFAULT_SDM_CATEGORIES,
     checklistItems: [
@@ -179,6 +291,7 @@ export const DEFAULT_UNITS = [
     unitId: 'cssd',
     name: 'CSSD & Laundry',
     group: 'Penunjang Non-Medis',
+    installationId: 'inst-cssd-laundry',
     active: true,
     sdmCategories: DEFAULT_SDM_CATEGORIES,
     checklistItems: [
@@ -192,6 +305,7 @@ export const DEFAULT_UNITS = [
     unitId: 'registrasi',
     name: 'Admisi & Rekam Medis',
     group: 'Pelayanan Umum',
+    installationId: 'inst-rekam-medis',
     active: true,
     sdmCategories: DEFAULT_SDM_CATEGORIES,
     checklistItems: [
