@@ -91,12 +91,17 @@ flowchart TD
      - Admin/Ka.Ru mengganti jenis shift (`-` Libur atau kode shift aktif milik role) langsung pada setiap sel user × tanggal.
      - Di desktop tersedia toggle **Mode Dropdown** (default, aman) dan **Mode Klik Cepat** (1 klik pada sel memutar `- → P → S → M → -`). Di mobile selalu menggunakan `<select>` ramah sentuh.
      - Jika user sebelumnya memiliki *double shift* (≥2 shift di satu tanggal, mis. `P+S`) yang dibuat di mode `by-date`, matriks menampilkan indikator khusus (`P+S`) dan mempertahankannya utuh selama sel tersebut tidak diubah.
+   - **Proteksi Anti Salah Klik (Ekstra Ketat)**:
+     - Secara default, tab Matriks 10 Hari terbuka dalam kondisi **terkunci (*read-only*)** untuk mencegah perubahan tidak disengaja saat *scroll* atau melihat jadwal.
+     - Untuk mulai mengedit, Admin/Ka.Ru menekan tombol **Buka Mode Edit Jadwal** lalu melewati **modal pengingat + verifikasi 4 angka acak** (`inputmode="numeric"`). Mode edit otomatis terkunci kembali saat ganti role/bulan/tahun atau ketika tombol **Kunci Kembali** ditekan.
+     - Saat menekan **Simpan Perubahan**, tampil **modal ringkasan perubahan (*diff preview*)** yang memuat daftar perubahan (`Nama · Tanggal: Shift Lama → Shift Baru`) beserta **verifikasi 4 angka acak kedua** sebelum data ditulis ke Firestore.
    - **Simpan Batch & Proteksi Data**:
      - Perubahan dikumpulkan sebagai *draft* lokal (*dirty tracking* per sel & per tanggal) dan disimpan sekaligus lewat tombol **Simpan Perubahan** (`saveRosterDatesBatch` menggunakan `writeBatch` Firestore), lengkap dengan tombol **Reset** dan konfirmasi dialog (`confirmDialog`) bila hendak berpindah periode saat masih ada perubahan belum disimpan.
      - Saat menyimpan, data existing pada dokumen tanggal (`note`, `assignments`, `confirmations`, serta metadata `swappedFrom` pada slot yang tidak berubah) tetap dipertahankan. Mencatat aksi `SAVE_ROSTER_MATRIX` ke `audit_logs`.
    - **Fitur Bantu Operasional**:
+     - **Pemilihan Pegawai (Default `All` + Kolom Tambah Pegawai)**: Secara default menampilkan semua pegawai pada role aktif; tersedia kolom dropdown **Tambah Pegawai** untuk memilih 1, 2, atau beberapa pegawai tertentu (tampil sebagai chip yang bisa dihapus satuan + tombol kembali ke **Semua Pegawai**) beserta indikator jumlah (`Menampilkan X dari N`) dan filter cepat **Hanya yang diubah (Draft)** saat mode edit aktif. Jadwal pegawai lain yang tidak dipilih tetap aman saat menyimpan.
      - **Filter Pencarian Nama User** untuk role dengan banyak SDM.
-     - **Salin Pola dari Periode Sebelumnya** (Tgl 1–10 → 11–20, atau Tgl 11–20 → 21–akhir bulan) ke *draft* lokal sebelum disimpan.
+     - **Salin Pola dari Periode Sebelumnya** (Tgl 1–10 → 11–20, atau Tgl 11–20 → 21–akhir bulan) ke *draft* lokal sebelum disimpan (mengikuti pegawai terpilih jika filter multi-pegawai aktif, atau semua pegawai jika mode `All`).
      - **Ringkasan 1 Bulan Penuh (*Live*) per User**: Menampilkan total shift, rincian per kode shift, dan perkiraan **Jam Kerja Efektif** sebulan penuh yang langsung ter-update saat mengedit.
      - **Rekap Jumlah Petugas per Tanggal**: Baris bawah tabel (desktop) dan ringkasan harian (mobile) menampilkan jumlah petugas tiap shift per tanggal dengan penanda amber bila ada shift kosong (`0`).
      - ***Soft Warning* Pola `M → P`**: Penanda visual halus (tanpa memblokir simpan) jika seorang user dijadwalkan shift Malam (`M`) diikuti langsung shift Pagi (`P`) di hari berikutnya.

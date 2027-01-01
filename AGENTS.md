@@ -62,3 +62,19 @@ Seluruh lapisan UI aplikasi PJLP menggunakan **Svelte 5 (runes mode) + Vite SPA 
 3. **Pemisahan Lapisan**:
    - Lapisan `src/services/*`, `src/data/*`, `src/utils/*`, dan `src/lib/*` harus tetap murni JavaScript tanpa dependensi UI Svelte agar mudah diuji dengan Vitest (`npm test`).
 
+---
+
+## Alur Push & Deploy (DEV Terlebih Dahulu, Baru Production)
+
+Untuk mencegah kesalahan rilis langsung ke lingkungan produksi (`pjlp-d90a1`), **setiap perintah push dan deploy wajib mengikuti urutan berikut**:
+
+1. **Wajib Uji & Deploy ke DEV Terlebih Dahulu**:
+   - Jalankan pengujian (`npm test`), build mode dev (`npm run build:dev`), lalu deploy ke target **DEV** (`firebase deploy -P dev`, atau `firebase deploy --only hosting -P dev` bila hanya perubahan frontend tanpa perubahan rules/indexes).
+2. **Dilarang `firebase deploy` Tanpa Flag `-P`**:
+   - Karena alias `default` di `.firebaserc` mengarah langsung ke production (`pjlp-d90a1`), agent **dilarang keras** menjalankan `firebase deploy` tanpa flag `-P dev` atau `-P prod`.
+3. **Gerbang ke Production (`prod`)**:
+   - Deploy ke **Production** (`npm run build:prod` + `firebase deploy -P prod`) hanya boleh dijalankan **setelah** perubahan sudah ter-deploy dan diverifikasi di lingkungan DEV (`https://pjlp-dev.web.app`), serta mendapat **konfirmasi eksplisit** dari pengguna untuk naik ke production.
+4. **Cek `git status` & Cakupan Rules Sebelum Push/Deploy**:
+   - Sebelum `git add`/`git commit`/`git push`, periksa `git status` agar tidak ada file di luar ruang lingkup yang ikut ter-commit tanpa sepengetahuan pengguna.
+   - Selalu cek apakah `firestore.rules`, `firestore.indexes.json`, atau `storage.rules` berubah untuk menentukan apakah deploy perlu cakupan penuh atau `--only hosting`.
+

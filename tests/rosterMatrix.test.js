@@ -10,6 +10,7 @@ import {
   saveRosterDate,
   saveRosterDatesBatch
 } from '../src/services/rosterService.js';
+import { generateVerificationCode } from '../src/utils/dialog.js';
 import {
   MULTI_SHIFT_PREFIX,
   applyMatrixChangesToRosterDoc,
@@ -220,5 +221,16 @@ describe('saveRosterDatesBatch (local fallback)', () => {
     expect(monthly['2027-01-01'].note).toBe('Catatan awal');
     expect(monthly['2027-01-01'].shifts.S).toEqual([{ uid: 'u1', name: 'Ahmad' }]);
     expect(monthly['2027-01-02'].shifts.P).toEqual([{ uid: 'u2', name: 'Budi' }]);
+  });
+});
+
+describe('generateVerificationCode', () => {
+  it('menghasilkan kode numerik 4 digit yang valid', () => {
+    for (let i = 0; i < 20; i += 1) {
+      const code = generateVerificationCode(4);
+      expect(code).toMatch(/^\d{4}$/);
+      expect(Number(code)).toBeGreaterThanOrEqual(1000);
+      expect(Number(code)).toBeLessThanOrEqual(9999);
+    }
   });
 });

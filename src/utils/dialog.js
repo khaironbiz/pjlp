@@ -147,3 +147,79 @@ export async function attendanceConfirmationDialog({
 
   return { action: 'dismissed', reason: '' };
 }
+
+export function generateVerificationCode(digits = 4) {
+  const len = Math.max(4, Math.min(8, Number(digits) || 4));
+  const min = 10 ** (len - 1);
+  const span = 9 * min;
+  if (typeof globalThis.crypto?.getRandomValues === 'function') {
+    const buf = new Uint32Array(1);
+    globalThis.crypto.getRandomValues(buf);
+    return String(min + (buf[0] % span));
+  }
+  return String(min + Math.floor(Math.random() * span));
+}
+
+export async function numericChallengeDialog({
+  title = 'Verifikasi Tindakan',
+  messageHtml = '',
+  confirmText = 'Lanjutkan',
+  cancelText = 'Batal',
+  icon = 'warning',
+  danger = false,
+  digits = 4
+} = {}) {
+  const code = generateVerificationCode(digits);
+  const spacedCode = code.split('').join(' ');
+
+  const res = await Swal.fire({
+    title,
+    icon,
+    html: `
+      <div class="text-left space-y-3 text-sm text-slate-700">
+        ${messageHtml}
+        <div class="rounded-xl bg-slate-100 border border-slate-300 p-3 text-center">
+          <div class="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+            Masukkan ${digits} angka berikut untuk konfirmasi
+          </div>
+          <div class="mt-1 font-mono text-2xl font-extrabold tracking-[0.35em] text-slate-900 select-none">
+            ${escapeHtml(spacedCode)}
+          </div>
+        </div>
+      </div>
+    `,
+    input: 'text',
+    inputPlaceholder: `Ketik ${digits} angka di atas...`,
+    inputAttributes: {
+      inputmode: 'numeric',
+      pattern: '[0-9]*',
+      maxlength: String(digits),
+      autocomplete: 'off',
+      autocorrect: 'off',
+      spellcheck: 'false'
+    },
+    showCancelButton: true,
+    confirmButtonText: confirmText,
+    cancelButtonText: cancelText,
+    reverseButtons: true,
+    confirmButtonColor: danger ? '#e11d48' : '#0d9488',
+    cancelButtonColor: '#64748b',
+    preConfirm: (rawVal) => {
+      const cleaned = String(rawVal || '').replace(/\s+/g, '');
+      if (cleaned !== code) {
+        Swal.showValidationMessage(`Kode tidak sesuai. Ketik persis ${digits} angka di atas.`);
+        return false;
+      }
+      return true;
+    },
+    customClass: {
+      popup: 'w-[94vw] max-w-md rounded-2xl',
+      input: 'text-center font-mono text-lg tracking-[0.25em] py-2.5',
+      actions: 'flex flex-col sm:flex-row w-full gap-2 px-4 sm:px-0',
+      confirmButton: 'w-full sm:w-auto m-0 py-3 sm:py-2.5 touch-manipulation',
+      cancelButton: 'w-full sm:w-auto m-0 py-3 sm:py-2.5 touch-manipulation'
+    }
+  });
+
+  return Boolean(res.isConfirmed);
+}

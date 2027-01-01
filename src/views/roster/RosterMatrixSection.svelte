@@ -6,8 +6,8 @@
     recordAuditLog
   } from '../../services/adminService.js';
   import { saveRosterDatesBatch } from '../../services/rosterService.js';
-  import { confirmDialog } from '../../utils/dialog.js';
-  import { getMonthNameID, getTodayISO } from '../../utils/format.js';
+  import { confirmDialog, numericChallengeDialog } from '../../utils/dialog.js';
+  import { escapeHtml, formatDateID, getMonthNameID, getTodayISO } from '../../utils/format.js';
   import {
     MULTI_SHIFT_PREFIX,
     applyMatrixChangesToRosterDoc,
@@ -47,10 +47,16 @@
     untrack(() => (year === todayY && month === todayM ? getPeriodIndexForDay(todayD) : 0))
   );
   let searchQuery = $state('');
+  let selectedUids = $state([]);
+  let pickerUid = $state('');
+  let onlyDirtyUsers = $state(false);
+  let editUnlocked = $state(false);
   let quickClickMode = $state(false);
   let draftOverrides = $state({});
   let saving = $state(false);
   let showMobileDailyRecap = $state(false);
+
+  let isEditActive = $derived(canEdit && editUnlocked);
 
   let allDays = $derived(getDaysInMonth(year, month));
   let periods = $derived(getMonthPeriods(year, month));
@@ -69,13 +75,26 @@
     Object.fromEntries((holidays || []).map((h) => [h.date, h]))
   );
 
-  // Reset draft saat role / bulan / tahun berubah
+  // Reset pilihan pegawai saat role berubah
+  $effect(() => {
+    void rosterRole;
+    untrack(() => {
+      selectedUids = [];
+      pickerUid = '';
+      onlyDirtyUsers = false;
+    });
+  });
+
+  // Reset draft & kunci kembali saat role / bulan / tahun berubah
   $effect(() => {
     void rosterRole;
     void year;
     void month;
     untrack(() => {
       draftOverrides = {};
+      editUnlocked = false;
+      quickClickMode = false;
+      onlyDirtyUsers = false;
       periodIndex = year === todayY && month === todayM ? getPeriodIndexForDay(todayD) : 0;
     });
   });
@@ -99,7 +118,7 @@
   }
 
   function setCellValue(uid, iso, nextVal) {
-    if (!canEdit) return;
+    if (!isEditActive) return;
     const key = `${uid}__${iso}`;
     const base = baselineMap[key] || '';
     if (nextVal === base) {
@@ -114,13 +133,47 @@
   }
 
   function handleQuickCellClick(uid, iso) {
-    if (!canEdit) return;
+    if (!isEditActive) return;
     const cur = getCellValue(uid, iso);
     const next = getNextCycledShiftValue(cur, shiftCodes);
     setCellValue(uid, iso, next);
   }
 
-  // Hitung tanggal & sel yang berubah
+  async function handleUnlockEdit() {
+    if (!canEdit || editUnlocked) return;
+    const verified = await numericChallengeDialog({
+      title: 'Buka Mode Edit Jadwal?',
+      icon: 'warning',
+      confirmText: 'Buka Mode Edit',
+      messageHtml: `
+        <p>Apakah Anda yakin ingin menggunakan fitur <strong>perubahan jadwal matriks</strong> untuk
+          <strong>${escapeHtml(roleMeta.label)}</strong> (${escapeHtml(getMonthNameID(month))} ${year})?</p>
+        <p class="text-xs text-slate-500">Perubahan jadwal akan memengaruhi jadwal jaga aktif petugas dan tampilan My Roster setelah disimpan.</p>
+      `
+    });
+    if (!verified) return;
+    editUnlocked = true;
+    callbacks.onToast('Mode edit Matriks 10 Hari dibuka. Klik Simpan Perubahan setelah selesai.', 'info');
+  }
+
+  async function handleLockEdit() {
+    if (!editUnlocked) return;
+    if (dirtyCells.length > 0) {
+      const ok = await confirmDialog({
+        title: 'Kunci Kembali & Batalkan Draft?',
+        text: `Masih ada ${dirtyCells.length} perubahan sel pada ${dirtyDates.length} tanggal yang belum disimpan. Mengunci kembali akan membatalkan draft tersebut.`,
+        confirmText: 'Ya, Kunci & Batalkan Draft',
+        icon: 'warning',
+        danger: true
+      });
+      if (!ok) return;
+      draftOverrides = {};
+    }
+    editUnlocked = false;
+    quickClickMode = false;
+  }
+
+  // Hitung tanggal, user & sel yang berubah
   let dirtyCells = $derived(Object.keys(draftOverrides));
   let dirtyDateSet = $derived.by(() => {
     const set = new Set();
@@ -130,16 +183,64 @@
     }
     return set;
   });
+  let dirtyUidSet = $derived.by(() => {
+    const set = new Set();
+    for (const key of dirtyCells) {
+      const idx = key.lastIndexOf('__');
+      if (idx !== -1) set.add(key.slice(0, idx));
+    }
+    return set;
+  });
   let dirtyDates = $derived(Array.from(dirtyDateSet).sort());
   let dirtyCountByPeriod = $derived(
     periods.map((p) => p.days.filter((d) => dirtyDateSet.has(d.iso)).length)
   );
 
-  let filteredUsers = $derived.by(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return roleUsers;
-    return roleUsers.filter((u) => u.name.toLowerCase().includes(q));
+  $effect(() => {
+    if (dirtyUidSet.size === 0 && onlyDirtyUsers) {
+      onlyDirtyUsers = false;
+    }
   });
+
+  let selectedUsers = $derived.by(() => {
+    if (selectedUids.length === 0) return [];
+    const byUid = Object.fromEntries(roleUsers.map((u) => [u.uid, u]));
+    return selectedUids.map((uid) => byUid[uid]).filter(Boolean);
+  });
+
+  let availableUsersToAdd = $derived(
+    roleUsers.filter((u) => !selectedUids.includes(u.uid))
+  );
+
+  let isSubsetSelected = $derived(selectedUsers.length > 0);
+
+  let filteredUsers = $derived.by(() => {
+    let base = isSubsetSelected ? selectedUsers : roleUsers;
+    const q = searchQuery.trim().toLowerCase();
+    if (q) {
+      base = base.filter((u) => u.name.toLowerCase().includes(q));
+    }
+    if (onlyDirtyUsers && dirtyUidSet.size > 0) {
+      base = base.filter((u) => dirtyUidSet.has(u.uid));
+    }
+    return base;
+  });
+
+  function handleAddSelectedUser(e) {
+    const uid = e.currentTarget.value;
+    pickerUid = '';
+    if (!uid || selectedUids.includes(uid)) return;
+    selectedUids = [...selectedUids, uid];
+  }
+
+  function handleRemoveSelectedUser(uid) {
+    selectedUids = selectedUids.filter((id) => id !== uid);
+  }
+
+  function handleResetSelectedUsers() {
+    selectedUids = [];
+    pickerUid = '';
+  }
 
   // Baris tampilan per user (sudah termasuk ringkasan 1 bulan penuh live + soft warning M->P)
   let displayRows = $derived.by(() => {
@@ -230,10 +331,14 @@
   });
 
   async function handleCopyFromPreviousPeriod() {
-    if (!canEdit || !prevPeriod) return;
+    if (!isEditActive || !prevPeriod) return;
+    const targetUsers = isSubsetSelected ? selectedUsers : roleUsers;
+    const scopeText = isSubsetSelected
+      ? `hanya untuk ${targetUsers.length} pegawai terpilih`
+      : `untuk semua ${targetUsers.length} petugas`;
     const ok = await confirmDialog({
       title: `Salin Pola dari ${prevPeriod.label}?`,
-      text: `Jadwal untuk ${roleUsers.length} petugas pada ${activePeriod.label} (10 hari pertama) akan diisi mengikuti pola ${prevPeriod.label} sebagai draft. Anda masih dapat mengubahnya sebelum klik Simpan.`,
+      text: `Jadwal ${scopeText} pada ${activePeriod.label} (10 hari pertama) akan diisi mengikuti pola ${prevPeriod.label} sebagai draft. Anda masih dapat mengubahnya sebelum klik Simpan.`,
       confirmText: 'Ya, Salin ke Draft',
       icon: 'question'
     });
@@ -242,7 +347,7 @@
     const copied = buildCopiedPeriodOverrides({
       prevPeriodDays: prevPeriod.days,
       targetPeriodDays: periodDays,
-      roleUsers,
+      roleUsers: targetUsers,
       getSourceCellValue: (uid, iso) => getCellValue(uid, iso)
     });
 
@@ -281,7 +386,51 @@
   }
 
   async function handleSaveBatch() {
-    if (!canEdit || dirtyDates.length === 0 || saving) return;
+    if (!isEditActive || dirtyDates.length === 0 || saving) return;
+
+    // Bangun ringkasan perubahan untuk modal verifikasi ekstra ketat
+    const changeItems = dirtyCells
+      .map((key) => {
+        const sep = key.lastIndexOf('__');
+        const uid = key.slice(0, sep);
+        const iso = key.slice(sep + 2);
+        const name = userNameByUid[uid] || roleUsers.find((u) => u.uid === uid)?.name || uid;
+        const beforeLabel = formatMatrixCellLabel(baselineMap[key] || '');
+        const afterLabel = formatMatrixCellLabel(draftOverrides[key] || '');
+        return { iso, name, beforeLabel, afterLabel };
+      })
+      .sort((a, b) => a.iso.localeCompare(b.iso) || a.name.localeCompare(b.name, 'id'));
+
+    const MAX_PREVIEW = 10;
+    const previewHtml = changeItems
+      .slice(0, MAX_PREVIEW)
+      .map(
+        (c) =>
+          `<li class="flex items-center justify-between gap-2 py-1 border-b border-slate-100 last:border-b-0">
+            <span class="truncate"><strong>${escapeHtml(c.name)}</strong> <span class="text-slate-500">(${escapeHtml(formatDateID(c.iso))})</span></span>
+            <span class="font-mono text-xs shrink-0 font-bold text-teal-800">${escapeHtml(c.beforeLabel)} → ${escapeHtml(c.afterLabel)}</span>
+          </li>`
+      )
+      .join('');
+    const moreHtml =
+      changeItems.length > MAX_PREVIEW
+        ? `<div class="text-[11px] text-slate-500 pt-1">...dan ${changeItems.length - MAX_PREVIEW} perubahan sel lainnya.</div>`
+        : '';
+
+    const verifiedSave = await numericChallengeDialog({
+      title: 'Konfirmasi Simpan Perubahan Jadwal',
+      icon: 'warning',
+      confirmText: `Simpan (${dirtyDates.length} Tgl)`,
+      messageHtml: `
+        <p>Anda akan menyimpan <strong>${dirtyCells.length} perubahan sel</strong> pada <strong>${dirtyDates.length} tanggal</strong> untuk <strong>${escapeHtml(roleMeta.label)}</strong>:</p>
+        <div class="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 max-h-40 overflow-y-auto text-xs">
+          <ul>${previewHtml}</ul>
+          ${moreHtml}
+        </div>
+      `
+    });
+    if (!verifiedSave) return;
+
     saving = true;
     try {
       const entries = dirtyDates.map((dateIso) => {
@@ -334,18 +483,42 @@
           Matriks Jadwal Dinas {roleMeta.label} — {getMonthNameID(month)} {year}
         </h3>
         <p class="text-xs text-slate-500">
-          {#if canEdit}
-            Pilih jenis shift per user pada tiap tanggal. Bulan dibagi 3 periode (~10 hari) agar ringkas.
+          {#if isEditActive}
+            Mode edit aktif. Pilih jenis shift per user pada tiap tanggal lalu klik Simpan Perubahan.
+          {:else if canEdit}
+            Tampilan terkunci untuk mencegah salah klik. Klik "Buka Mode Edit Jadwal" untuk mengubah shift.
           {:else}
             Mode baca saja (hanya Admin / Ka.Ru yang dapat mengubah jadwal).
           {/if}
         </p>
       </div>
-      {#if dirtyDates.length > 0 && canEdit}
-        <span class="inline-flex items-center self-start sm:self-auto rounded-full bg-teal-100 text-teal-800 px-3 py-1 text-xs font-bold">
-          {dirtyCells.length} sel diubah ({dirtyDates.length} tanggal)
-        </span>
-      {/if}
+      <div class="flex flex-wrap items-center gap-2">
+        {#if canEdit && !editUnlocked}
+          <button
+            type="button"
+            onclick={handleUnlockEdit}
+            class="btn-primary touch-manipulation w-full sm:w-auto py-2.5 sm:py-2 text-xs px-4"
+          >
+            🔒 Buka Mode Edit Jadwal
+          </button>
+        {:else if isEditActive}
+          <span class="inline-flex items-center rounded-full bg-amber-100 text-amber-900 px-2.5 py-1 text-xs font-bold">
+            🔓 Mode Edit Aktif
+          </span>
+          {#if dirtyDates.length > 0}
+            <span class="inline-flex items-center rounded-full bg-teal-100 text-teal-800 px-2.5 py-1 text-xs font-bold">
+              {dirtyCells.length} sel diubah ({dirtyDates.length} tgl)
+            </span>
+          {/if}
+          <button
+            type="button"
+            onclick={handleLockEdit}
+            class="btn-secondary touch-manipulation py-2 sm:py-1.5 text-xs px-3"
+          >
+            🔒 Kunci Kembali
+          </button>
+        {/if}
+      </div>
     </div>
 
     <!-- Segmented Control 3 Periode (10 Hari) -->
@@ -403,7 +576,7 @@
           bind:value={searchQuery}
         />
 
-        {#if canEdit}
+        {#if isEditActive}
           <!-- Toggle Mode Input (Desktop Only) -->
           <div class="hidden md:flex items-center rounded-lg border border-slate-300 bg-slate-50 p-0.5 shrink-0">
             <button
@@ -439,6 +612,88 @@
         {/if}
       </div>
     </div>
+
+    <!-- Pilih Pegawai (Default All + Kolom Tambah Pegawai) -->
+    {#if roleUsers.length > 0}
+      <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-xs font-bold text-slate-700">Pegawai Ditampilkan:</span>
+            <span
+              class="inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-bold {isSubsetSelected
+                ? 'bg-teal-100 text-teal-800'
+                : 'bg-slate-200 text-slate-700'}"
+            >
+              {#if isSubsetSelected}
+                Menampilkan {selectedUsers.length} dari {roleUsers.length} {roleMeta.label}
+              {:else}
+                Semua ({roleUsers.length} {roleMeta.label})
+              {/if}
+            </span>
+            {#if isEditActive && dirtyUidSet.size > 0}
+              <button
+                type="button"
+                onclick={() => (onlyDirtyUsers = !onlyDirtyUsers)}
+                class="touch-manipulation rounded-full px-2.5 py-1 text-[11px] font-semibold border transition-colors {onlyDirtyUsers
+                  ? 'bg-amber-500 border-amber-600 text-white'
+                  : 'bg-white border-amber-300 text-amber-800 hover:bg-amber-50'}"
+              >
+                {onlyDirtyUsers ? '✓ ' : ''}Hanya yang diubah ({dirtyUidSet.size})
+              </button>
+            {/if}
+          </div>
+
+          <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+            <select
+              aria-label="Tambah pegawai ke matriks"
+              class="input-field w-full sm:w-64"
+              bind:value={pickerUid}
+              onchange={handleAddSelectedUser}
+              disabled={availableUsersToAdd.length === 0}
+            >
+              <option value="">
+                {availableUsersToAdd.length === 0
+                  ? 'Semua pegawai sudah dipilih'
+                  : `+ Tambah pegawai ${roleMeta.label}...`}
+              </option>
+              {#each availableUsersToAdd as u (u.uid)}
+                <option value={u.uid}>{u.name}</option>
+              {/each}
+            </select>
+
+            {#if isSubsetSelected}
+              <button
+                type="button"
+                onclick={handleResetSelectedUsers}
+                class="btn-secondary touch-manipulation w-full sm:w-auto py-2.5 sm:py-2 text-xs whitespace-nowrap"
+              >
+                Semua Pegawai (All)
+              </button>
+            {/if}
+          </div>
+        </div>
+
+        {#if isSubsetSelected}
+          <div class="flex flex-wrap items-center gap-1.5 pt-0.5">
+            {#each selectedUsers as u (u.uid)}
+              <span
+                class="inline-flex items-center gap-1.5 rounded-full bg-teal-50 border border-teal-200 text-teal-900 pl-3 pr-1.5 py-1 text-xs font-medium"
+              >
+                <span>{u.name}</span>
+                <button
+                  type="button"
+                  onclick={() => handleRemoveSelectedUser(u.uid)}
+                  aria-label={`Hapus ${u.name} dari pilihan`}
+                  class="inline-flex items-center justify-center w-5 h-5 rounded-full bg-teal-200/70 hover:bg-rose-200 hover:text-rose-800 text-teal-900 font-bold text-xs touch-manipulation"
+                >
+                  ×
+                </button>
+              </span>
+            {/each}
+          </div>
+        {/if}
+      </div>
+    {/if}
 
     <!-- Legenda & Info Soft Warning -->
     <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 border-t border-slate-100 pt-2.5">
@@ -552,7 +807,7 @@
                   </div>
                 </div>
 
-                {#if canEdit}
+                {#if isEditActive}
                   <select
                     aria-label={`Shift ${row.name} tanggal ${cell.iso}`}
                     value={cell.value}
@@ -635,7 +890,7 @@
                         : ''}"
                   >
                     <div class="relative flex items-center justify-center">
-                      {#if !canEdit}
+                      {#if !isEditActive}
                         <span
                           class="inline-flex items-center justify-center w-full rounded-md border py-1.5 text-xs {cell.colorClass}"
                         >
@@ -719,7 +974,7 @@
     </div>
 
     <!-- Action Bar Simpan Batch & Reset -->
-    {#if canEdit}
+    {#if isEditActive}
       <div class="card p-3.5 bg-teal-50/60 border-teal-200 sticky bottom-2 z-20 shadow-md">
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
           <div class="text-xs text-slate-700">
