@@ -11,6 +11,11 @@
   import { recordAuditLog } from '../services/adminService.js';
   import { userHasAnyRole } from '../services/authService.js';
   import {
+    getCleanerPlacement,
+    getPlacementStatusMeta,
+    reviewCleanerPlacement
+  } from '../services/cleanerPlacementService.js';
+  import {
     computeCleanerPerformanceRecap,
     deleteCleanerReport,
     queryCleanerReports,
@@ -47,6 +52,9 @@
 
   let currentUser = $derived(appState.currentUser);
   let canVerify = $derived(userHasAnyRole(currentUser, ['admin', 'karu', 'supervisor']));
+  let canApprovePlacement = $derived(
+    userHasAnyRole(currentUser, ['admin', 'manajemen', 'supervisor'])
+  );
   let canDelete = $derived(currentUser?.role === 'admin');
   let activeUnits = $derived((appState.units || []).filter((u) => u.active !== false));
 
@@ -102,6 +110,8 @@
   let detailOpen = $state(false);
   let detailReport = $state(null);
   let detailPhotoUrls = $state({});
+  let detailPlacement = $state(null);
+  let approvingDetailPlacement = $state(false);
 
   // Modal foto kerusakan
   let issuePhotosOpen = $state(false);
@@ -289,16 +299,58 @@
   async function openReportDetail(report) {
     detailReport = report;
     detailPhotoUrls = {};
+    detailPlacement = null;
     detailOpen = true;
     const allFileIds = (report.locations || []).flatMap((l) => l.photoFileIds || []);
-    if (allFileIds.length > 0) {
-      const urls = {};
-      await Promise.all(
-        allFileIds.map(async (fid) => {
-          urls[fid] = await getFileUrl(fid).catch(() => '');
-        })
+    const placementPromise = getCleanerPlacement({
+      date: report.date,
+      shiftCode: report.shiftCode,
+      cleanerUid: report.cleaner?.uid
+    }).catch(() => null);
+
+    const [pl] = await Promise.all([
+      placementPromise,
+      allFileIds.length > 0
+        ? (async () => {
+            const urls = {};
+            await Promise.all(
+              allFileIds.map(async (fid) => {
+                urls[fid] = await getFileUrl(fid).catch(() => '');
+              })
+            );
+            detailPhotoUrls = urls;
+          })()
+        : Promise.resolve()
+    ]);
+    detailPlacement = pl;
+  }
+
+  async function handleApproveDetailPlacement() {
+    if (!detailPlacement || detailPlacement.status !== 'proposed') return;
+    approvingDetailPlacement = true;
+    try {
+      const updated = await reviewCleanerPlacement(
+        {
+          placementId: detailPlacement.placementId,
+          decision: 'approved',
+          reviewNote: `Disetujui setelah melihat hasil laporan ${detailReport?.unitName || ''}`.trim()
+        },
+        currentUser
       );
-      detailPhotoUrls = urls;
+      detailPlacement = updated;
+      await recordAuditLog(
+        {
+          action: 'APPROVE_CLEANER_PLACEMENT',
+          target: updated.placementId,
+          detail: `Menyetujui penempatan ${updated.cleaner?.name} dari detail laporan ${detailReport?.unitName || ''}`
+        },
+        currentUser
+      );
+      callbacks.onToast('Penempatan harian Cleaner disetujui.', 'success');
+    } catch (err) {
+      callbacks.onToast(err?.message || 'Gagal menyetujui penempatan.', 'error');
+    } finally {
+      approvingDetailPlacement = false;
     }
   }
 
@@ -314,33 +366,88 @@
 
   async function handleVerifyReport(report, targetStatus) {
     const isApprove = targetStatus === 'approved';
-    const { value: note, isConfirmed } = await Swal.fire({
-      title: isApprove ? 'Setujui Laporan Kebersihan?' : 'Minta Revisi Laporan?',
-      input: 'textarea',
-      inputLabel: isApprove
-        ? 'Catatan apresiasi / verifikasi (opsional)'
-        : 'Alasan / instruksi revisi (wajib diisi)',
-      inputPlaceholder: isApprove
-        ? 'Contoh: Kebersihan IGD terjaga baik, terima kasih.'
-        : 'Contoh: Mohon lengkapi checklist Toilet Pasien & foto bukti.',
-      showCancelButton: true,
-      confirmButtonText: isApprove ? 'Setujui & Kunci' : 'Kirim Permintaan Revisi',
-      cancelButtonText: 'Batal',
-      confirmButtonColor: isApprove ? '#0f766e' : '#e11d48',
-      customClass: {
-        popup: 'w-[94vw] max-w-md rounded-2xl',
-        actions: 'flex flex-col sm:flex-row gap-2 w-full sm:w-auto px-4 sm:px-0',
-        confirmButton: 'w-full sm:w-auto py-2.5 touch-manipulation',
-        cancelButton: 'w-full sm:w-auto py-2.5 touch-manipulation'
-      },
-      inputValidator: (val) => {
-        if (!isApprove && !String(val || '').trim()) {
-          return 'Catatan revisi wajib diisi agar cleaner tahu apa yang perlu diperbaiki.';
-        }
-        return null;
+    let proposedPlacement = null;
+    if (isApprove && canApprovePlacement && report?.cleaner?.uid) {
+      const pl = await getCleanerPlacement({
+        date: report.date,
+        shiftCode: report.shiftCode,
+        cleanerUid: report.cleaner.uid
+      }).catch(() => null);
+      if (pl?.status === 'proposed') {
+        proposedPlacement = pl;
       }
-    });
-    if (!isConfirmed) return;
+    }
+
+    let note = '';
+    let alsoApprovePlacement = false;
+
+    if (isApprove && proposedPlacement) {
+      const res = await Swal.fire({
+        title: 'Setujui Laporan Kebersihan?',
+        html: `
+          <div class="text-left space-y-3 text-xs">
+            <div class="rounded-lg bg-amber-50 border border-amber-200 p-2.5 text-amber-900">
+              <div class="font-bold mb-1">Penempatan Harian Masih Menunggu Persetujuan</div>
+              <div>Ruangan diajukan: <strong>${escapeHtml((proposedPlacement.units || []).map((u) => u.unitName).join(', '))}</strong></div>
+              <label class="flex items-center gap-2 mt-2 cursor-pointer font-semibold">
+                <input id="sw-approve-placement" type="checkbox" checked class="w-4 h-4 rounded border-amber-400 text-teal-700" />
+                <span>Sekalian setujui penempatan harian Cleaner ini</span>
+              </label>
+            </div>
+            <div>
+              <label class="block font-semibold text-slate-700 mb-1">Catatan apresiasi / verifikasi (opsional)</label>
+              <textarea id="sw-verify-note" rows="3" class="swal2-textarea m-0 w-full text-sm" placeholder="Contoh: Kebersihan IGD terjaga baik, terima kasih."></textarea>
+            </div>
+          </div>
+        `,
+        showCancelButton: true,
+        confirmButtonText: 'Setujui & Kunci',
+        cancelButtonText: 'Batal',
+        confirmButtonColor: '#0f766e',
+        customClass: {
+          popup: 'w-[94vw] max-w-md rounded-2xl',
+          actions: 'flex flex-col sm:flex-row gap-2 w-full sm:w-auto px-4 sm:px-0',
+          confirmButton: 'w-full sm:w-auto py-2.5 touch-manipulation',
+          cancelButton: 'w-full sm:w-auto py-2.5 touch-manipulation'
+        },
+        preConfirm: () => ({
+          note: String(document.getElementById('sw-verify-note')?.value || '').trim(),
+          approvePlacement: Boolean(document.getElementById('sw-approve-placement')?.checked)
+        })
+      });
+      if (!res.isConfirmed) return;
+      note = res.value?.note || '';
+      alsoApprovePlacement = Boolean(res.value?.approvePlacement);
+    } else {
+      const { value: val, isConfirmed } = await Swal.fire({
+        title: isApprove ? 'Setujui Laporan Kebersihan?' : 'Minta Revisi Laporan?',
+        input: 'textarea',
+        inputLabel: isApprove
+          ? 'Catatan apresiasi / verifikasi (opsional)'
+          : 'Alasan / instruksi revisi (wajib diisi)',
+        inputPlaceholder: isApprove
+          ? 'Contoh: Kebersihan IGD terjaga baik, terima kasih.'
+          : 'Contoh: Mohon lengkapi checklist Toilet Pasien & foto bukti.',
+        showCancelButton: true,
+        confirmButtonText: isApprove ? 'Setujui & Kunci' : 'Kirim Permintaan Revisi',
+        cancelButtonText: 'Batal',
+        confirmButtonColor: isApprove ? '#0f766e' : '#e11d48',
+        customClass: {
+          popup: 'w-[94vw] max-w-md rounded-2xl',
+          actions: 'flex flex-col sm:flex-row gap-2 w-full sm:w-auto px-4 sm:px-0',
+          confirmButton: 'w-full sm:w-auto py-2.5 touch-manipulation',
+          cancelButton: 'w-full sm:w-auto py-2.5 touch-manipulation'
+        },
+        inputValidator: (v) => {
+          if (!isApprove && !String(v || '').trim()) {
+            return 'Catatan revisi wajib diisi agar cleaner tahu apa yang perlu diperbaiki.';
+          }
+          return null;
+        }
+      });
+      if (!isConfirmed) return;
+      note = val || '';
+    }
 
     try {
       await verifyCleanerReport(report.reportId, { status: targetStatus, note: note || '' }, currentUser);
@@ -352,8 +459,32 @@
         },
         currentUser
       );
+
+      if (alsoApprovePlacement && proposedPlacement) {
+        await reviewCleanerPlacement(
+          {
+            placementId: proposedPlacement.placementId,
+            decision: 'approved',
+            reviewNote: note || `Disetujui bersamaan dengan laporan ${report.unitName}`
+          },
+          currentUser
+        );
+        await recordAuditLog(
+          {
+            action: 'APPROVE_CLEANER_PLACEMENT',
+            target: proposedPlacement.placementId,
+            detail: `Menyetujui penempatan ${proposedPlacement.cleaner?.name} bersamaan dengan verifikasi laporan ${report.unitName}`
+          },
+          currentUser
+        );
+      }
+
       callbacks.onToast(
-        isApprove ? 'Laporan cleaner disetujui & dikunci.' : 'Permintaan revisi dikirim ke cleaner.',
+        isApprove
+          ? alsoApprovePlacement
+            ? 'Laporan & penempatan harian cleaner disetujui.'
+            : 'Laporan cleaner disetujui & dikunci.'
+          : 'Permintaan revisi dikirim ke cleaner.',
         'success'
       );
       await loadData();
@@ -1181,6 +1312,38 @@
           <div class="mt-1"><strong>Handover:</strong> {detailReport.handoverNote}</div>
         {/if}
       </div>
+      {#if detailPlacement}
+        <div
+          class="rounded-lg border p-2.5 space-y-2 {detailPlacement.status === 'proposed'
+            ? 'bg-amber-50 border-amber-200 text-amber-900'
+            : 'bg-teal-50/70 border-teal-200 text-teal-900'}"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <strong>Penempatan Harian:</strong>
+              <span class="ml-1 inline-flex rounded-full border px-2 py-0.5 text-[10px] font-semibold {getPlacementStatusMeta(detailPlacement.status).badgeClass}">
+                {getPlacementStatusMeta(detailPlacement.status).label}
+              </span>
+            </div>
+            {#if detailPlacement.status === 'proposed' && canApprovePlacement}
+              <button
+                type="button"
+                onclick={handleApproveDetailPlacement}
+                disabled={approvingDetailPlacement}
+                class="w-full sm:w-auto rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white px-3 py-1.5 text-xs font-semibold touch-manipulation"
+              >
+                {approvingDetailPlacement ? 'Menyetujui...' : '✓ Setujui Penempatan Hari Ini'}
+              </button>
+            {/if}
+          </div>
+          <div class="text-[11px]">
+            Area: <strong>{(detailPlacement.units || []).map((u) => u.unitName).join(', ') || '-'}</strong>
+            {#if detailPlacement.note}
+              <div class="mt-0.5 opacity-90">Catatan: {detailPlacement.note}</div>
+            {/if}
+          </div>
+        </div>
+      {/if}
       {#if detailReport.verification?.verifiedByName}
         <div
           class="rounded-lg p-2.5 {detailReport.status === 'approved'

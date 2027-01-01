@@ -1,5 +1,6 @@
 <script>
   import { untrack } from 'svelte';
+  import CleanerPlacementPickerModal from '../components/CleanerPlacementPickerModal.svelte';
   import {
     CLEANER_LOCATION_TYPES,
     FACILITY_ISSUE_CATEGORIES,
@@ -17,9 +18,16 @@
     recordAuditLog
   } from '../services/adminService.js';
   import {
+    getCleanerPlacement,
+    getLatestCleanerPlacement,
+    getPlacementStatusMeta,
+    proposeCleanerPlacement
+  } from '../services/cleanerPlacementService.js';
+  import {
     computeCleanerReportSummary,
     getCleanerReportById,
     getCleanerReportDocId,
+    queryCleanerReports,
     saveCleanerReport
   } from '../services/cleanerReportService.js';
   import {
@@ -113,6 +121,101 @@
   let saving = $state(false);
   let loadingChecklist = $state(true);
   let photoUrlMap = $state({});
+
+  // Penempatan harian cleaner
+  const todayISO = getTodayISO();
+  let currentPlacement = $state(null);
+  let latestPlacement = $state(null);
+  let dayReportsByUnit = $state({});
+  let placementModalOpen = $state(false);
+  let placementModalSaving = $state(false);
+
+  let currentPlacementMeta = $derived(
+    currentPlacement ? getPlacementStatusMeta(currentPlacement.status) : null
+  );
+  let lastCleanerUnitIds = $derived(
+    Array.isArray(latestPlacement?.unitIds) && latestPlacement.unitIds.length > 0
+      ? latestPlacement.unitIds
+      : userUnitIds
+  );
+
+  async function loadPlacementContext() {
+    if (!currentUser?.uid || !date || !shiftCode) return;
+    const [yStr, mStr] = date.split('-');
+    const [pl, latest, monthReps] = await Promise.all([
+      getCleanerPlacement({ date, shiftCode, cleanerUid: currentUser.uid }).catch(() => null),
+      getLatestCleanerPlacement(currentUser.uid, date).catch(() => null),
+      queryCleanerReports({
+        year: Number(yStr),
+        month: Number(mStr),
+        uid: currentUser.uid
+      }).catch(() => [])
+    ]);
+    currentPlacement = pl || null;
+    latestPlacement = latest || null;
+    const map = {};
+    for (const r of monthReps || []) {
+      if (r.date === date && String(r.shiftCode || '').toUpperCase() === String(shiftCode).toUpperCase()) {
+        map[r.unitId] = r;
+      }
+    }
+    dayReportsByUnit = map;
+  }
+
+  function placementChipStatus(uId) {
+    const rep = dayReportsByUnit[uId];
+    if (!rep) return '';
+    if (rep.status === 'approved') return '✓';
+    if (rep.status === 'submitted') return '• Terkirim';
+    if (rep.status === 'revision') return '! Revisi';
+    return '• Draft';
+  }
+
+  async function selectPlacementRoom(targetUnitId) {
+    if (!targetUnitId || targetUnitId === unitId) return;
+    unitId = targetUnitId;
+    await loadChecklistData({ detectRosterShift: false });
+  }
+
+  async function handleSavePlacementFromForm({ unitIds, note }) {
+    placementModalSaving = true;
+    try {
+      const shiftMeta = shiftsCfg.find((s) => s.code === shiftCode);
+      const saved = await proposeCleanerPlacement(
+        {
+          date,
+          shiftCode,
+          shiftLabel: shiftMeta ? `${shiftMeta.label} (${shiftMeta.code})` : `Shift ${shiftCode}`,
+          unitIds,
+          allUnits: activeUnits,
+          note
+        },
+        currentUser
+      );
+      await recordAuditLog(
+        {
+          action: 'PROPOSE_CLEANER_PLACEMENT',
+          target: saved.placementId,
+          detail: `Mengajukan penempatan (${unitIds.length} ruangan, ${date} shift ${shiftCode})`
+        },
+        currentUser
+      );
+      placementModalOpen = false;
+      await loadPlacementContext();
+      if (unitIds.length > 0 && !unitIds.includes(unitId)) {
+        unitId = unitIds[0];
+        await loadChecklistData({ detectRosterShift: false });
+      }
+      callbacks.onToast(
+        'Penempatan hari ini diajukan! Anda tetap bisa langsung mengisi checklist di ruangan tersebut.',
+        'success'
+      );
+    } catch (err) {
+      callbacks.onToast(err?.message || 'Gagal mengajukan penempatan.', 'error');
+    } finally {
+      placementModalSaving = false;
+    }
+  }
 
   // Issue form state
   let issueUnitId = $state(initVals.unitId);
@@ -248,7 +351,10 @@
       }
 
       const docId = getCleanerReportDocId(unitId, date, shiftCode, currentUser.uid);
-      const existing = await getCleanerReportById(docId);
+      const [existing] = await Promise.all([
+        getCleanerReportById(docId),
+        loadPlacementContext()
+      ]);
       existingReport = existing;
       locations = buildLocationsDraftFromUnit(unit, existing);
       suppliesStatus = existing?.supplies?.status || 'Cukup';
@@ -663,6 +769,65 @@
       </div>
     {:else}
       <div class="space-y-4">
+        <!-- Strip Penempatan Hari Ini -->
+        <div class="card p-3.5 bg-teal-50/50 border-teal-200 space-y-2">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="text-xs font-bold text-teal-900">Penempatan Tugas ({formatDateID(date)})</span>
+              {#if currentPlacementMeta}
+                <span class="inline-flex rounded-full border px-2 py-0.5 text-[10px] font-semibold {currentPlacementMeta.badgeClass}">
+                  {currentPlacementMeta.label}
+                </span>
+              {:else}
+                <span class="inline-flex rounded-full border px-2 py-0.5 text-[10px] font-semibold bg-slate-100 text-slate-600 border-slate-200">
+                  Belum Ada Penempatan
+                </span>
+              {/if}
+            </div>
+            {#if date === todayISO && currentPlacement?.status !== 'approved'}
+              <button
+                type="button"
+                onclick={() => (placementModalOpen = true)}
+                class="w-full sm:w-auto rounded-lg bg-teal-700 hover:bg-teal-800 text-white px-3 py-2 sm:py-1.5 text-xs font-semibold touch-manipulation"
+              >
+                {!currentPlacement
+                  ? '+ Ajukan Penempatan Saya Hari Ini'
+                  : currentPlacement.status === 'assigned'
+                    ? '+ Tambah Ruangan (Backup)'
+                    : 'Ubah Penempatan Hari Ini'}
+              </button>
+            {/if}
+          </div>
+
+          {#if currentPlacement && (currentPlacement.units || []).length > 0}
+            {#if currentPlacement.status === 'proposed'}
+              <div class="text-[11px] text-amber-800">
+                Menunggu persetujuan Manajemen/Supervisor — Anda tetap dapat langsung melakukan checklist di ruangan berikut:
+              </div>
+            {/if}
+            <div class="flex gap-1.5 overflow-x-auto flex-nowrap sm:flex-wrap pb-0.5">
+              {#each currentPlacement.units as u (u.unitId)}
+                <button
+                  type="button"
+                  onclick={() => selectPlacementRoom(u.unitId)}
+                  class="whitespace-nowrap shrink-0 touch-manipulation rounded-lg border px-3 py-2 sm:py-1.5 text-xs font-semibold transition-colors {unitId === u.unitId
+                    ? 'bg-teal-700 text-white border-teal-700 shadow-sm'
+                    : 'bg-white text-slate-700 border-slate-300 hover:bg-teal-50'}"
+                >
+                  {u.unitName}
+                  {#if placementChipStatus(u.unitId)}
+                    <span class="ml-1 text-[10px] opacity-90">{placementChipStatus(u.unitId)}</span>
+                  {/if}
+                </button>
+              {/each}
+            </div>
+          {:else}
+            <div class="text-xs text-slate-600">
+              Ajukan ruangan yang Anda kerjakan hari ini agar muncul sebagai pintasan cepat di sini, atau langsung pilih ruangan di bawah.
+            </div>
+          {/if}
+        </div>
+
         <!-- A. Identitas & Penugasan -->
         <div class="card p-4 space-y-3">
           <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
@@ -1318,3 +1483,22 @@
     </form>
   {/if}
 </div>
+
+<CleanerPlacementPickerModal
+  bind:open={placementModalOpen}
+  title={currentPlacement?.status === 'assigned'
+    ? 'Ajukan Tambahan Ruangan (Backup)'
+    : 'Penempatan Saya Hari Ini'}
+  subtitle={`${formatDateID(date)} • Shift ${shiftCode}`}
+  units={activeUnits}
+  initialSelectedIds={currentPlacement?.unitIds || []}
+  lockedUnitIds={currentPlacement?.baseAssignedUnitIds || []}
+  initialNote={currentPlacement?.note || ''}
+  confirmLabel={currentPlacement?.status === 'assigned'
+    ? 'Ajukan Tambahan Ruangan'
+    : 'Ajukan Penempatan Hari Ini'}
+  showUseLastButton={!currentPlacement && lastCleanerUnitIds.length > 0}
+  lastUnitIds={lastCleanerUnitIds}
+  saving={placementModalSaving}
+  onSave={handleSavePlacementFromForm}
+/>

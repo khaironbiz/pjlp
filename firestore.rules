@@ -238,6 +238,36 @@ service cloud.firestore {
             && resource.data.status == 'draft');
     }
 
+    match /cleaner_placements/{placementId} {
+      allow read: if (isActiveUser() && resource.data.cleaner.uid == request.auth.uid)
+        || hasRole(['admin', 'manajemen', 'supervisor', 'karu']);
+      allow create: if hasRole(['admin', 'manajemen'])
+        || (hasRole(['cleaner'])
+            && request.resource.data.cleaner.uid == request.auth.uid
+            && request.resource.data.source == 'cleaner_proposed'
+            && request.resource.data.status == 'proposed');
+      allow update: if hasRole(['admin', 'manajemen'])
+        || (hasRole(['supervisor'])
+            && request.resource.data.cleaner.uid == resource.data.cleaner.uid
+            && request.resource.data.date == resource.data.date
+            && request.resource.data.shiftCode == resource.data.shiftCode
+            && request.resource.data.status in ['approved', 'rejected']
+            && request.resource.data.diff(resource.data).affectedKeys()
+                 .hasOnly(['status', 'reviewedBy', 'reviewedAt', 'reviewNote', 'updatedAt', 'serverUpdatedAt']))
+        || (hasRole(['cleaner'])
+            && resource.data.cleaner.uid == request.auth.uid
+            && resource.data.status in ['proposed', 'rejected', 'assigned']
+            && request.resource.data.cleaner.uid == resource.data.cleaner.uid
+            && request.resource.data.date == resource.data.date
+            && request.resource.data.shiftCode == resource.data.shiftCode
+            && request.resource.data.status == 'proposed');
+      allow delete: if hasRole(['admin', 'manajemen'])
+        || (hasRole(['cleaner'])
+            && resource.data.cleaner.uid == request.auth.uid
+            && resource.data.source == 'cleaner_proposed'
+            && resource.data.status == 'proposed');
+    }
+
     match /facility_issues/{issueId} {
       allow read: if (isActiveUser() && resource.data.reportedBy.uid == request.auth.uid)
         || hasRole(['admin', 'manajemen', 'supervisor', 'karu', 'cleaner']);

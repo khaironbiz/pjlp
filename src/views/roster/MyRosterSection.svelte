@@ -1,5 +1,6 @@
 <script>
   import { untrack } from 'svelte';
+  import CleanerPlacementPickerModal from '../../components/CleanerPlacementPickerModal.svelte';
   import {
     getDailyActivityPlansForUserDate,
     getRoleTasks
@@ -13,12 +14,20 @@
     recordAuditLog
   } from '../../services/adminService.js';
   import {
+    deleteCleanerPlacement,
+    getCleanerPlacementsForUserDate,
+    getLatestCleanerPlacement,
+    getPlacementStatusMeta,
+    proposeCleanerPlacement
+  } from '../../services/cleanerPlacementService.js';
+  import { queryCleanerReports } from '../../services/cleanerReportService.js';
+  import {
     getMonthlyRosters,
     getUserShiftConfirmation,
     normalizeShiftSlots,
     saveRosterAttendanceConfirmation
   } from '../../services/rosterService.js';
-  import { attendanceConfirmationDialog } from '../../utils/dialog.js';
+  import { attendanceConfirmationDialog, confirmDialog } from '../../utils/dialog.js';
   import {
     MONTH_NAMES_ID,
     formatDateID,
@@ -61,8 +70,39 @@
   let myShiftsCfg = $state(DEFAULT_ROLE_SHIFT_LIST);
   let myRoleTasks = $state([]);
   let myTodayPlansByShift = $state({});
+  let todayCleanerPlacements = $state([]);
+  let todayCleanerReports = $state([]);
+  let latestCleanerPlacement = $state(null);
 
+  // Modal ajukan penempatan harian cleaner
+  let placementModalOpen = $state(false);
+  let placementModalShift = $state('P');
+  let placementModalSaving = $state(false);
+
+  let activeUnits = $derived((appState.units || []).filter((u) => u.active !== false));
   let myRoleMeta = $derived(getRosterRoleMeta(activeRoleId, allRosterRoles));
+
+  async function loadTodayCleanerPlacementData() {
+    if (!currentUser?.uid || activeRoleId !== 'cleaner') {
+      todayCleanerPlacements = [];
+      todayCleanerReports = [];
+      latestCleanerPlacement = null;
+      return;
+    }
+    const [yStr, mStr] = todayISO.split('-');
+    const [placements, latest, monthReports] = await Promise.all([
+      getCleanerPlacementsForUserDate(todayISO, currentUser.uid).catch(() => []),
+      getLatestCleanerPlacement(currentUser.uid, todayISO).catch(() => null),
+      queryCleanerReports({
+        year: Number(yStr),
+        month: Number(mStr),
+        uid: currentUser.uid
+      }).catch(() => [])
+    ]);
+    todayCleanerPlacements = placements || [];
+    latestCleanerPlacement = latest || null;
+    todayCleanerReports = (monthReports || []).filter((r) => r.date === todayISO);
+  }
 
   async function loadMyRoster() {
     if (!currentUser?.uid) return;
@@ -77,7 +117,8 @@
           date: todayISO,
           roleId: activeRoleId,
           uid: currentUser.uid
-        }).catch(() => ({}))
+        }).catch(() => ({})),
+        loadTodayCleanerPlacementData()
       ]);
       myShiftsCfg = getShiftsForRole(activeRoleId, allScheds);
       myRosterMap = monthMap || {};
@@ -213,13 +254,123 @@
     }
   }
 
-  function openCleanerShortcut(mode) {
+  function openCleanerShortcut(mode, unitId = '', shiftCode = '') {
     const defaultShiftCode =
+      shiftCode ||
       computedSchedule.confirmedTodayShifts[0]?.code ||
       computedSchedule.todayRow?.shifts[0]?.code ||
       'P';
-    appState.cleanerDraftContext = { mode, date: todayISO, shiftCode: defaultShiftCode };
+    appState.cleanerDraftContext = {
+      mode,
+      date: todayISO,
+      shiftCode: defaultShiftCode,
+      ...(unitId ? { unitId } : {})
+    };
     callbacks.onNavigate('cleaner_form');
+  }
+
+  let defaultTodayCleanerShift = $derived(
+    computedSchedule.confirmedTodayShifts[0]?.code ||
+      computedSchedule.todayRow?.shifts[0]?.code ||
+      myShiftsCfg[0]?.code ||
+      'P'
+  );
+
+  let activeTodayPlacement = $derived.by(() => {
+    const byShift = todayCleanerPlacements.find(
+      (p) => String(p.shiftCode || '').toUpperCase() === String(defaultTodayCleanerShift).toUpperCase()
+    );
+    return byShift || todayCleanerPlacements[0] || null;
+  });
+
+  let activeTodayPlacementMeta = $derived(
+    activeTodayPlacement ? getPlacementStatusMeta(activeTodayPlacement.status) : null
+  );
+
+  let lastCleanerUnitIds = $derived(
+    Array.isArray(latestCleanerPlacement?.unitIds) && latestCleanerPlacement.unitIds.length > 0
+      ? latestCleanerPlacement.unitIds
+      : Array.isArray(currentUser?.units)
+        ? currentUser.units
+        : []
+  );
+
+  function getTodayReportForUnit(unitId, shiftCode) {
+    return (
+      todayCleanerReports.find(
+        (r) =>
+          r.unitId === unitId &&
+          String(r.shiftCode || '').toUpperCase() === String(shiftCode || '').toUpperCase()
+      ) || null
+    );
+  }
+
+  function placementReportBadge(unitId, shiftCode) {
+    const rep = getTodayReportForUnit(unitId, shiftCode);
+    if (!rep) return { text: 'Belum Dicek', cls: 'bg-slate-100 text-slate-600 border-slate-200' };
+    if (rep.status === 'approved') return { text: 'Disetujui ✓', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' };
+    if (rep.status === 'submitted') return { text: 'Terkirim ✓', cls: 'bg-sky-50 text-sky-700 border-sky-200' };
+    if (rep.status === 'revision') return { text: 'Revisi', cls: 'bg-rose-50 text-rose-700 border-rose-200' };
+    return { text: 'Draft', cls: 'bg-amber-50 text-amber-800 border-amber-200' };
+  }
+
+  function openPlacementModal() {
+    placementModalShift = activeTodayPlacement?.shiftCode || defaultTodayCleanerShift || 'P';
+    placementModalOpen = true;
+  }
+
+  async function handleSaveMyPlacement({ unitIds, note }) {
+    placementModalSaving = true;
+    try {
+      const shiftMeta = myShiftsCfg.find((s) => s.code === placementModalShift);
+      const saved = await proposeCleanerPlacement(
+        {
+          date: todayISO,
+          shiftCode: placementModalShift,
+          shiftLabel: shiftMeta ? `${shiftMeta.label} (${shiftMeta.code})` : `Shift ${placementModalShift}`,
+          unitIds,
+          allUnits: activeUnits,
+          note
+        },
+        currentUser
+      );
+      await recordAuditLog(
+        {
+          action: 'PROPOSE_CLEANER_PLACEMENT',
+          target: saved.placementId,
+          detail: `Mengajukan penempatan hari ini (${unitIds.length} ruangan, shift ${placementModalShift})`
+        },
+        currentUser
+      );
+      placementModalOpen = false;
+      await loadTodayCleanerPlacementData();
+      callbacks.onToast(
+        'Penempatan hari ini diajukan! Anda tetap bisa langsung mengisi checklist di ruangan tersebut.',
+        'success'
+      );
+    } catch (err) {
+      callbacks.onToast(err?.message || 'Gagal mengajukan penempatan.', 'error');
+    } finally {
+      placementModalSaving = false;
+    }
+  }
+
+  async function handleCancelMyPlacement() {
+    if (!activeTodayPlacement) return;
+    const ok = await confirmDialog({
+      title: 'Batalkan Pengajuan Penempatan?',
+      text: 'Pengajuan penempatan hari ini akan dihapus.',
+      confirmText: 'Ya, Batalkan',
+      danger: true
+    });
+    if (!ok) return;
+    try {
+      await deleteCleanerPlacement(activeTodayPlacement.placementId);
+      await loadTodayCleanerPlacementData();
+      callbacks.onToast('Pengajuan penempatan dibatalkan.', 'success');
+    } catch (err) {
+      callbacks.onToast(err?.message || 'Gagal membatalkan pengajuan.', 'error');
+    }
   }
 </script>
 
@@ -376,40 +527,128 @@
           {/if}
         </div>
 
-        <!-- Shortcut Laporan Cleaner -->
+        <!-- Penempatan Saya Hari Ini & Shortcut Laporan Cleaner -->
         {#if activeRoleId === 'cleaner'}
-          <div class="card p-3.5 sm:p-4 border-2 border-teal-500 bg-teal-50/30 space-y-2.5 no-print">
-            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div class="card p-3.5 sm:p-4 border-2 border-teal-500 bg-teal-50/30 space-y-3 no-print">
+            <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5">
               <div>
                 <div class="flex flex-wrap items-center gap-1.5">
-                  <span class="badge-green text-[11px]">Input Laporan Cleaner</span>
+                  <span class="badge-green text-[11px]">Penempatan Saya Hari Ini</span>
                   <span class="text-xs text-slate-600">{formatDateID(todayISO)}</span>
+                  {#if activeTodayPlacementMeta}
+                    <span class="inline-flex rounded-full border px-2 py-0.5 text-[10px] font-semibold {activeTodayPlacementMeta.badgeClass}">
+                      {activeTodayPlacementMeta.label}
+                    </span>
+                  {/if}
                 </div>
                 <h3 class="text-sm sm:text-base font-bold text-slate-800 mt-1">
-                  Checklist Kebersihan per Zona &amp; Lapor Kerusakan Fasilitas
+                  Ruangan Tugas Harian &amp; Checklist Kebersihan
                 </h3>
-                <p class="text-xs text-slate-600 mt-0.5">
-                  Cek kondisi lantai, dinding, langit-langit, dan aroma per sub-ruangan tugas Anda atau laporkan kerusakan fasilitas.
-                </p>
+                {#if !activeTodayPlacement}
+                  <p class="text-xs text-slate-600 mt-0.5">
+                    Belum ada penempatan hari ini. Pilih beberapa ruangan yang Anda kerjakan hari ini — Anda tetap dapat langsung mengisi checklist meskipun masih menunggu persetujuan.
+                  </p>
+                {:else if activeTodayPlacement.status === 'proposed'}
+                  <p class="text-xs text-amber-800 mt-0.5">
+                    Menunggu persetujuan Manajemen/Supervisor. <strong>Anda tetap bisa langsung mengisi checklist</strong> pada ruangan di bawah ini.
+                  </p>
+                {:else if activeTodayPlacement.status === 'rejected'}
+                  <p class="text-xs text-rose-700 mt-0.5">
+                    Pengajuan ditolak{activeTodayPlacement.reviewNote ? `: "${activeTodayPlacement.reviewNote}"` : ''}. Silakan ajukan ulang ruangan yang sesuai.
+                  </p>
+                {:else}
+                  <p class="text-xs text-slate-600 mt-0.5">
+                    Ketuk salah satu ruangan tugas di bawah ini untuk langsung mengisi checklist kebersihan.
+                  </p>
+                {/if}
               </div>
-              <div class="flex flex-col sm:flex-row gap-2 shrink-0">
-                <button
-                  type="button"
-                  onclick={() => openCleanerShortcut('checklist')}
-                  class="btn-primary touch-manipulation w-full sm:w-auto py-2.5 sm:py-2 px-4 text-xs font-semibold"
-                >
-                  ✓ Isi Checklist Kebersihan
-                </button>
+
+              <div class="flex flex-col sm:flex-row gap-2 shrink-0 w-full sm:w-auto">
+                {#if !activeTodayPlacement}
+                  <button
+                    type="button"
+                    onclick={openPlacementModal}
+                    class="btn-primary touch-manipulation w-full sm:w-auto py-2.5 sm:py-2 px-4 text-xs font-semibold"
+                  >
+                    + Ajukan Penempatan Saya Hari Ini
+                  </button>
+                {:else if activeTodayPlacement.status !== 'approved'}
+                  <button
+                    type="button"
+                    onclick={openPlacementModal}
+                    class="btn-primary touch-manipulation w-full sm:w-auto py-2.5 sm:py-2 px-4 text-xs font-semibold"
+                  >
+                    {activeTodayPlacement.status === 'assigned'
+                      ? '+ Ajukan Tambahan Ruangan'
+                      : activeTodayPlacement.status === 'rejected'
+                        ? 'Ajukan Ulang Penempatan'
+                        : 'Ubah Pilihan Ruangan'}
+                  </button>
+                  {#if activeTodayPlacement.status === 'proposed' && activeTodayPlacement.source === 'cleaner_proposed'}
+                    <button
+                      type="button"
+                      onclick={handleCancelMyPlacement}
+                      class="btn-secondary touch-manipulation w-full sm:w-auto py-2.5 sm:py-2 px-3 text-xs font-semibold text-rose-700 border-rose-300"
+                    >
+                      Batalkan
+                    </button>
+                  {/if}
+                {/if}
                 <button
                   type="button"
                   onclick={() => openCleanerShortcut('issue')}
-                  class="btn-secondary touch-manipulation w-full sm:w-auto py-2.5 sm:py-2 px-4 text-xs font-semibold text-rose-700 border-rose-300"
+                  class="btn-secondary touch-manipulation w-full sm:w-auto py-2.5 sm:py-2 px-3.5 text-xs font-semibold text-rose-700 border-rose-300"
                 >
                   🔧 Lapor Kerusakan
                 </button>
               </div>
             </div>
+
+            {#if activeTodayPlacement && (activeTodayPlacement.units || []).length > 0}
+              <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 pt-1">
+                {#each activeTodayPlacement.units as u (u.unitId)}
+                  <button
+                    type="button"
+                    onclick={() => openCleanerShortcut('checklist', u.unitId, activeTodayPlacement.shiftCode)}
+                    class="flex items-center justify-between gap-2 rounded-xl bg-white hover:bg-teal-50/70 border border-teal-200 px-3 py-2.5 text-left transition-colors touch-manipulation"
+                  >
+                    <div class="min-w-0">
+                      <div class="text-xs sm:text-sm font-bold text-slate-800 truncate">
+                        {u.unitName}
+                      </div>
+                      <div class="text-[10px] text-slate-500">
+                        {u.addedBy === 'cleaner' && (activeTodayPlacement.baseAssignedUnitIds || []).length > 0
+                          ? 'Tambahan / Backup • Ketuk untuk checklist'
+                          : 'Ketuk untuk mulai checklist →'}
+                      </div>
+                    </div>
+                    <span class="shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-semibold {placementReportBadge(u.unitId, activeTodayPlacement.shiftCode).cls}">
+                      {placementReportBadge(u.unitId, activeTodayPlacement.shiftCode).text}
+                    </span>
+                  </button>
+                {/each}
+              </div>
+            {/if}
           </div>
+
+          <CleanerPlacementPickerModal
+            bind:open={placementModalOpen}
+            title={activeTodayPlacement?.status === 'assigned'
+              ? 'Ajukan Tambahan Ruangan (Backup)'
+              : 'Penempatan Saya Hari Ini'}
+            subtitle={`${formatDateID(todayISO)} • Shift ${placementModalShift}`}
+            units={activeUnits}
+            initialSelectedIds={activeTodayPlacement?.unitIds || []}
+            lockedUnitIds={activeTodayPlacement?.baseAssignedUnitIds || []}
+            initialNote={activeTodayPlacement?.note || ''}
+            confirmLabel={activeTodayPlacement?.status === 'assigned'
+              ? 'Ajukan Tambahan Ruangan'
+              : 'Ajukan Penempatan Hari Ini'}
+            showUseLastButton={!activeTodayPlacement && lastCleanerUnitIds.length > 0}
+            lastUnitIds={lastCleanerUnitIds}
+            saving={placementModalSaving}
+            onSave={handleSaveMyPlacement}
+          />
         {/if}
 
         <!-- Embed Langsung DailyPlanView -->

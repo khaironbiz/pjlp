@@ -125,6 +125,7 @@
         role_tasks: extraCols.role_tasks || [],
         daily_activity_plans: extraCols.daily_activity_plans || [],
         cleaner_reports: extraCols.cleaner_reports || [],
+        cleaner_placements: extraCols.cleaner_placements || [],
         facility_issues: extraCols.facility_issues || [],
         registration_tokens: extraCols.registration_tokens || [],
         app_settings: {

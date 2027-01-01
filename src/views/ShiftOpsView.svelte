@@ -72,6 +72,15 @@
   let savingRoleId = $state(null);
   let savingMeta = $state(false);
   let stageRefreshKey = $state(0);
+  let CleanerPlacementViewComp = $state(null);
+
+  $effect(() => {
+    if (activeStage === 'cleaner_placements' && !CleanerPlacementViewComp) {
+      import('./CleanerPlacementView.svelte').then((mod) => {
+        CleanerPlacementViewComp = mod.default;
+      });
+    }
+  });
 
   // Quick incident form state
   let showQuickIncidentForm = $state(false);
@@ -378,6 +387,15 @@
             : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'}"
         >
           3. Akhir Shift &amp; Handover
+        </button>
+        <button
+          type="button"
+          onclick={() => handleStageChange('cleaner_placements')}
+          class="whitespace-nowrap shrink-0 touch-manipulation rounded-lg border px-3 py-2 text-xs font-semibold transition {activeStage === 'cleaner_placements'
+            ? 'bg-teal-600 text-white border-teal-600 shadow-sm'
+            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'}"
+        >
+          Penempatan Cleaner
         </button>
       </div>
 
@@ -1012,5 +1030,20 @@
         {callbacks}
       />
     {/key}
+  {:else if activeStage === 'cleaner_placements'}
+    {#if CleanerPlacementViewComp}
+      {#key `${selectedDate}:${selectedShift}:${stageRefreshKey}`}
+        <CleanerPlacementViewComp
+          state={appState}
+          {callbacks}
+          initialDate={selectedDate}
+          initialShift={selectedShift}
+        />
+      {/key}
+    {:else}
+      <div class="card p-8 text-center text-sm text-slate-500">
+        Memuat modul Penempatan Harian Cleaner...
+      </div>
+    {/if}
   {/if}
 </div>

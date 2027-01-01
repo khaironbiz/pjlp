@@ -55,6 +55,31 @@
       ]
     },
     {
+      "collectionGroup": "cleaner_placements",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "date", "order": "ASCENDING" },
+        { "fieldPath": "shiftCode", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "cleaner_placements",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "year", "order": "ASCENDING" },
+        { "fieldPath": "month", "order": "ASCENDING" },
+        { "fieldPath": "date", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "cleaner_placements",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "cleaner.uid", "order": "ASCENDING" },
+        { "fieldPath": "date", "order": "DESCENDING" }
+      ]
+    },
+    {
       "collectionGroup": "facility_issues",
       "queryScope": "COLLECTION",
       "fields": [

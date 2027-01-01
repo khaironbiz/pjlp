@@ -998,6 +998,7 @@ export async function getExtraBackupCollections() {
     daily_activity_plans: [],
     registration_tokens: [],
     cleaner_reports: [],
+    cleaner_placements: [],
     facility_issues: [],
     shift_briefings: [],
     field_inspections: [],
@@ -1006,11 +1007,12 @@ export async function getExtraBackupCollections() {
   };
 
   if (isFirebaseConfigured && db) {
-    const [rtSnap, dapSnap, tokSnap, crSnap, fiSnap, sbSnap, finspSnap, siSnap, instSnap] = await Promise.all([
+    const [rtSnap, dapSnap, tokSnap, crSnap, cpSnap, fiSnap, sbSnap, finspSnap, siSnap, instSnap] = await Promise.all([
       getDocs(collection(db, 'role_tasks')).catch(() => null),
       getDocs(collection(db, 'daily_activity_plans')).catch(() => null),
       getDocs(collection(db, 'registration_tokens')).catch(() => null),
       getDocs(collection(db, 'cleaner_reports')).catch(() => null),
+      getDocs(collection(db, 'cleaner_placements')).catch(() => null),
       getDocs(collection(db, 'facility_issues')).catch(() => null),
       getDocs(collection(db, 'shift_briefings')).catch(() => null),
       getDocs(collection(db, 'field_inspections')).catch(() => null),
@@ -1021,6 +1023,7 @@ export async function getExtraBackupCollections() {
     if (dapSnap) result.daily_activity_plans = dapSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
     if (tokSnap) result.registration_tokens = tokSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
     if (crSnap) result.cleaner_reports = crSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    if (cpSnap) result.cleaner_placements = cpSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
     if (fiSnap) result.facility_issues = fiSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
     if (sbSnap) result.shift_briefings = sbSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
     if (finspSnap) result.field_inspections = finspSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
@@ -1056,6 +1059,13 @@ export async function getExtraBackupCollections() {
     result.cleaner_reports = Object.entries(parsedCr || {}).map(([id, val]) => ({ id, ...(val || {}) }));
   } catch {
     result.cleaner_reports = [];
+  }
+  try {
+    const rawCp = localStorage.getItem('pjlp_local_cleaner_placements_v1');
+    const parsedCp = rawCp ? JSON.parse(rawCp) : {};
+    result.cleaner_placements = Object.entries(parsedCp || {}).map(([id, val]) => ({ id, ...(val || {}) }));
+  } catch {
+    result.cleaner_placements = [];
   }
   try {
     const rawFi = localStorage.getItem('pjlp_local_facility_issues_v1');
@@ -1109,6 +1119,7 @@ export async function restoreSystemBackup(payload, currentUser, helpers = {}) {
     roleTasks: 0,
     dailyPlans: 0,
     cleanerReports: 0,
+    cleanerPlacements: 0,
     facilityIssues: 0,
     shiftBriefings: 0,
     fieldInspections: 0,
@@ -1265,6 +1276,37 @@ export async function restoreSystemBackup(payload, currentUser, helpers = {}) {
         if (!docId) continue;
         map[docId] = cr;
         summary.cleanerReports = (summary.cleanerReports || 0) + 1;
+      }
+      localStorage.setItem(key, JSON.stringify(map));
+    }
+  }
+
+  if (Array.isArray(payload.cleaner_placements) && payload.cleaner_placements.length > 0) {
+    if (isFirebaseConfigured && db) {
+      for (const cp of payload.cleaner_placements) {
+        const docId = cp?.id || cp?.placementId;
+        if (!docId) continue;
+        const { id: _id, serverUpdatedAt: _su, ...clean } = cp;
+        await setDoc(
+          doc(db, 'cleaner_placements', docId),
+          { ...clean, placementId: docId, serverUpdatedAt: serverTimestamp() },
+          { merge: true }
+        );
+        summary.cleanerPlacements = (summary.cleanerPlacements || 0) + 1;
+      }
+    } else {
+      const key = 'pjlp_local_cleaner_placements_v1';
+      let map = {};
+      try {
+        map = JSON.parse(localStorage.getItem(key) || '{}') || {};
+      } catch {
+        map = {};
+      }
+      for (const cp of payload.cleaner_placements) {
+        const docId = cp?.id || cp?.placementId;
+        if (!docId) continue;
+        map[docId] = cp;
+        summary.cleanerPlacements = (summary.cleanerPlacements || 0) + 1;
       }
       localStorage.setItem(key, JSON.stringify(map));
     }

@@ -63,9 +63,24 @@
       return matched ? matched.roleId : 'supervisor';
     })
   );
-  let mode = $state('by-date'); // 'by-date' | 'by-sdm' | 'work-hours'
+  let mode = $state('by-date'); // 'by-date' | 'by-sdm' | 'work-hours' | 'cleaner-placements'
   let year = $state(initY);
   let month = $state(initM);
+  let CleanerPlacementViewComp = $state(null);
+
+  $effect(() => {
+    if (rosterRole !== 'cleaner' && mode === 'cleaner-placements') {
+      mode = 'by-date';
+    }
+  });
+
+  $effect(() => {
+    if (mode === 'cleaner-placements' && !CleanerPlacementViewComp) {
+      import('../CleanerPlacementView.svelte').then((mod) => {
+        CleanerPlacementViewComp = mod.default;
+      });
+    }
+  });
 
   let loading = $state(true);
   let loadError = $state('');
@@ -210,6 +225,17 @@
             >
               Laporan Jam Kerja
             </button>
+            {#if rosterRole === 'cleaner'}
+              <button
+                type="button"
+                onclick={() => (mode = 'cleaner-placements')}
+                class="whitespace-nowrap shrink-0 flex-1 sm:flex-initial px-3 py-2 text-xs font-semibold touch-manipulation {mode === 'cleaner-placements'
+                  ? 'bg-teal-600 text-white'
+                  : 'text-slate-600 hover:bg-slate-100'}"
+              >
+                Penempatan Harian
+              </button>
+            {/if}
           </div>
         </div>
 
@@ -250,7 +276,15 @@
     {/if}
 
     <!-- Konten Mode Aktif -->
-    {#if loading}
+    {#if mode === 'cleaner-placements' && rosterRole === 'cleaner'}
+      {#if CleanerPlacementViewComp}
+        <CleanerPlacementViewComp state={appState} {callbacks} />
+      {:else}
+        <div class="card p-8 text-center text-sm text-slate-500">
+          Memuat modul Penempatan Harian Cleaner...
+        </div>
+      {/if}
+    {:else if loading}
       <div class="card p-8 text-center text-sm text-slate-500">
         Memuat jadwal Roster {roleMeta.label}...
       </div>
