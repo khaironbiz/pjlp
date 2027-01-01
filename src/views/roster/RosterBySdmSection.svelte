@@ -2,7 +2,12 @@
   import { computeShiftDurations, formatHoursID } from '../../services/adminService.js';
   import { normalizeShiftSlots } from '../../services/rosterService.js';
   import { formatDateID, getMonthNameID } from '../../utils/format.js';
-  import { getDaysInMonth, getShiftBadgeClass } from './rosterHelpers.js';
+  import {
+    applyCustomUserOrder,
+    getDaysInMonth,
+    getShiftBadgeClass,
+    readSavedOrderForRole
+  } from './rosterHelpers.js';
 
   let {
     currentUser,
@@ -69,9 +74,12 @@
       }
     }
 
-    const allSummaries = Object.values(summaryByUid).sort(
-      (a, b) => b.total - a.total || a.name.localeCompare(b.name, 'id')
-    );
+    const savedOrderUids = readSavedOrderForRole(roleMeta?.roleId);
+    const list = Object.values(summaryByUid);
+    const allSummaries =
+      savedOrderUids.length > 0
+        ? applyCustomUserOrder(list, savedOrderUids)
+        : list.sort((a, b) => b.total - a.total || a.name.localeCompare(b.name, 'id'));
 
     return { summaryByUid, allSummaries, makeEmptyCounts };
   });

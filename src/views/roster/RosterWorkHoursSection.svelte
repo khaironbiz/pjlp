@@ -4,7 +4,11 @@
   import { canViewAllSupervisors } from '../../services/authService.js';
   import { getYearlyRosters, normalizeShiftSlots } from '../../services/rosterService.js';
   import { getMonthNameID } from '../../utils/format.js';
-  import { downloadWorkHoursCsv } from './rosterHelpers.js';
+  import {
+    applyCustomUserOrder,
+    downloadWorkHoursCsv,
+    readSavedOrderForRole
+  } from './rosterHelpers.js';
 
   let {
     currentUser,
@@ -20,6 +24,7 @@
   } = $props();
 
   let hoursPeriod = $state('monthly'); // 'monthly' | 'yearly'
+  let sortMode = $state('matrix'); // 'matrix' | 'hours_desc'
   let hoursFilterUid = $state(
     untrack(() => (canViewAllSupervisors(currentUser) ? 'ALL' : currentUser?.uid || ''))
   );
@@ -117,9 +122,16 @@
       }
     }
 
-    const allPeople = Object.values(byPerson).sort(
-      (a, b) => b.effectiveHours - a.effectiveHours || a.name.localeCompare(b.name, 'id')
-    );
+    const savedOrderUids = readSavedOrderForRole(rosterRole);
+    const peopleList = Object.values(byPerson);
+    const allPeople =
+      sortMode === 'hours_desc'
+        ? peopleList.sort(
+            (a, b) => b.effectiveHours - a.effectiveHours || a.name.localeCompare(b.name, 'id')
+          )
+        : savedOrderUids.length > 0
+          ? applyCustomUserOrder(peopleList, savedOrderUids)
+          : peopleList.sort((a, b) => a.name.localeCompare(b.name, 'id'));
 
     const visiblePeople = !canSeeAll
       ? allPeople.filter((p) => p.uid === currentUser?.uid)
@@ -220,6 +232,30 @@
       </div>
 
       {#if canSeeAll}
+        <div>
+          <span class="label-field">Urutan Nama</span>
+          <div class="inline-flex rounded-lg border border-slate-300 overflow-hidden bg-slate-50">
+            <button
+              type="button"
+              onclick={() => (sortMode = 'matrix')}
+              class="px-3 py-2 text-xs font-semibold touch-manipulation whitespace-nowrap {sortMode === 'matrix'
+                ? 'bg-teal-600 text-white'
+                : 'text-slate-600 hover:bg-slate-100'}"
+            >
+              Urutan Matriks
+            </button>
+            <button
+              type="button"
+              onclick={() => (sortMode = 'hours_desc')}
+              class="px-3 py-2 text-xs font-semibold touch-manipulation whitespace-nowrap {sortMode === 'hours_desc'
+                ? 'bg-teal-600 text-white'
+                : 'text-slate-600 hover:bg-slate-100'}"
+            >
+              Jam Kerja ↓
+            </button>
+          </div>
+        </div>
+
         <div class="w-full sm:w-auto">
           <label class="label-field" for="hrs-filter-spv">Filter {roleMeta.label}</label>
           <select id="hrs-filter-spv" class="input-field w-full sm:w-52" bind:value={hoursFilterUid}>

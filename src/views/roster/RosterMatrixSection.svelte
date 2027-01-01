@@ -24,36 +24,10 @@
     getPeriodIndexForDay,
     getUserShiftCodesForDate,
     moveUidBeforeTarget,
-    shiftUidInOrder
+    readSavedOrderForRole,
+    shiftUidInOrder,
+    writeSavedOrderForRole
   } from './rosterHelpers.js';
-
-  const MATRIX_ORDER_STORAGE_KEY = 'pjlp_roster_matrix_order_v1';
-
-  function readSavedOrderForRole(roleId) {
-    try {
-      const raw = localStorage.getItem(MATRIX_ORDER_STORAGE_KEY);
-      if (!raw) return [];
-      const map = JSON.parse(raw);
-      return Array.isArray(map?.[roleId]) ? map[roleId] : [];
-    } catch {
-      return [];
-    }
-  }
-
-  function writeSavedOrderForRole(roleId, uids) {
-    try {
-      const raw = localStorage.getItem(MATRIX_ORDER_STORAGE_KEY);
-      const map = raw ? JSON.parse(raw) : {};
-      if (!uids || uids.length === 0) {
-        delete map[roleId];
-      } else {
-        map[roleId] = uids;
-      }
-      localStorage.setItem(MATRIX_ORDER_STORAGE_KEY, JSON.stringify(map));
-    } catch {
-      // Abaikan bila storage tidak tersedia
-    }
-  }
 
   let {
     currentUser,

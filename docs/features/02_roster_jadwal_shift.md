@@ -111,7 +111,7 @@ flowchart TD
    - Dropdown pilih SDM + tabel rekap seluruh SDM yang dapat diklik untuk berpindah detail.
    - Menampilkan ringkasan total shift per kode shift, jam kerja kotor, jam kerja efektif, serta tabel tanggal jaga lengkap dengan kolom **Rekan Jaga**.
 6. **Mode Laporan Jam Kerja (`work-hours`)**:
-   - Toggle periode **Bulanan** vs **Tahunan** (`getYearlyRosters`), filter SDM (untuk `canViewAllSupervisors`), 4 kartu agregat, tabel per petugas, tabel rincian 12 bulan (Jan–Des saat mode Tahunan), ekspor **CSV Jam Kerja**, dan **Cetak PDF**.
+   - Toggle periode **Bulanan** vs **Tahunan** (`getYearlyRosters`), toggle **Urutan Nama** (**Urutan Matriks** sebagai default agar selaras dengan urutan kustom di Matriks 10 Hari, atau **Jam Kerja ↓** menurun berdasarkan jam efektif terbanyak), filter SDM (untuk `canViewAllSupervisors`), 4 kartu agregat, tabel per petugas, tabel rincian 12 bulan (Jan–Des saat mode Tahunan), ekspor **CSV Jam Kerja**, dan **Cetak PDF**.
 
 ---
 
