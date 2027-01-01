@@ -13,6 +13,7 @@ import {
 import { generateVerificationCode } from '../src/utils/dialog.js';
 import {
   MULTI_SHIFT_PREFIX,
+  applyCustomUserOrder,
   applyMatrixChangesToRosterDoc,
   buildCopiedPeriodOverrides,
   decodeMatrixCellValue,
@@ -22,7 +23,9 @@ import {
   getDaysInMonth,
   getMonthPeriods,
   getNextCycledShiftValue,
-  getPeriodIndexForDay
+  getPeriodIndexForDay,
+  moveUidBeforeTarget,
+  shiftUidInOrder
 } from '../src/views/roster/rosterHelpers.js';
 
 const mockStore = new Map();
@@ -232,5 +235,33 @@ describe('generateVerificationCode', () => {
       expect(Number(code)).toBeGreaterThanOrEqual(1000);
       expect(Number(code)).toBeLessThanOrEqual(9999);
     }
+  });
+});
+
+describe('custom user order helpers', () => {
+  const users = [
+    { uid: 'u1', name: 'Ahmad' },
+    { uid: 'u2', name: 'Budi' },
+    { uid: 'u3', name: 'Citra' },
+    { uid: 'u4', name: 'Dina' }
+  ];
+
+  it('mengurutkan user sesuai customOrderUids dan menaruh user baru di bawah A-Z', () => {
+    const ordered = applyCustomUserOrder(users, ['u3', 'u1']);
+    expect(ordered.map((u) => u.uid)).toEqual(['u3', 'u1', 'u2', 'u4']);
+  });
+
+  it('menggeser posisi naik (-1) dan turun (+1) dengan aman di batas ujung', () => {
+    const uids = ['u1', 'u2', 'u3'];
+    expect(shiftUidInOrder(uids, 'u2', -1)).toEqual(['u2', 'u1', 'u3']);
+    expect(shiftUidInOrder(uids, 'u2', 1)).toEqual(['u1', 'u3', 'u2']);
+    expect(shiftUidInOrder(uids, 'u1', -1)).toEqual(['u1', 'u2', 'u3']);
+    expect(shiftUidInOrder(uids, 'u3', 1)).toEqual(['u1', 'u2', 'u3']);
+  });
+
+  it('memindahkan user ke posisi target via drag-and-drop', () => {
+    const uids = ['u1', 'u2', 'u3', 'u4'];
+    expect(moveUidBeforeTarget(uids, 'u4', 'u2')).toEqual(['u1', 'u4', 'u2', 'u3']);
+    expect(moveUidBeforeTarget(uids, 'u1', 'u3')).toEqual(['u2', 'u3', 'u1', 'u4']);
   });
 });

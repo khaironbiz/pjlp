@@ -10,6 +10,7 @@
   import { escapeHtml, formatDateID, getMonthNameID, getTodayISO } from '../../utils/format.js';
   import {
     MULTI_SHIFT_PREFIX,
+    applyCustomUserOrder,
     applyMatrixChangesToRosterDoc,
     buildCopiedPeriodOverrides,
     decodeMatrixCellValue,
@@ -21,8 +22,38 @@
     getMonthPeriods,
     getNextCycledShiftValue,
     getPeriodIndexForDay,
-    getUserShiftCodesForDate
+    getUserShiftCodesForDate,
+    moveUidBeforeTarget,
+    shiftUidInOrder
   } from './rosterHelpers.js';
+
+  const MATRIX_ORDER_STORAGE_KEY = 'pjlp_roster_matrix_order_v1';
+
+  function readSavedOrderForRole(roleId) {
+    try {
+      const raw = localStorage.getItem(MATRIX_ORDER_STORAGE_KEY);
+      if (!raw) return [];
+      const map = JSON.parse(raw);
+      return Array.isArray(map?.[roleId]) ? map[roleId] : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function writeSavedOrderForRole(roleId, uids) {
+    try {
+      const raw = localStorage.getItem(MATRIX_ORDER_STORAGE_KEY);
+      const map = raw ? JSON.parse(raw) : {};
+      if (!uids || uids.length === 0) {
+        delete map[roleId];
+      } else {
+        map[roleId] = uids;
+      }
+      localStorage.setItem(MATRIX_ORDER_STORAGE_KEY, JSON.stringify(map));
+    } catch {
+      // Abaikan bila storage tidak tersedia
+    }
+  }
 
   let {
     currentUser,
@@ -49,6 +80,9 @@
   let searchQuery = $state('');
   let selectedUids = $state([]);
   let pickerUid = $state('');
+  let customOrderUids = $state(untrack(() => readSavedOrderForRole(rosterRole)));
+  let draggedUid = $state('');
+  let dragOverUid = $state('');
   let onlyDirtyUsers = $state(false);
   let editUnlocked = $state(false);
   let quickClickMode = $state(false);
@@ -75,13 +109,16 @@
     Object.fromEntries((holidays || []).map((h) => [h.date, h]))
   );
 
-  // Reset pilihan pegawai saat role berubah
+  // Reset pilihan pegawai & muat urutan kustom saat role berubah
   $effect(() => {
-    void rosterRole;
+    const role = rosterRole;
     untrack(() => {
       selectedUids = [];
       pickerUid = '';
       onlyDirtyUsers = false;
+      customOrderUids = readSavedOrderForRole(role);
+      draggedUid = '';
+      dragOverUid = '';
     });
   });
 
@@ -202,20 +239,23 @@
     }
   });
 
+  let orderedRoleUsers = $derived(applyCustomUserOrder(roleUsers, customOrderUids));
+
   let selectedUsers = $derived.by(() => {
     if (selectedUids.length === 0) return [];
-    const byUid = Object.fromEntries(roleUsers.map((u) => [u.uid, u]));
+    const byUid = Object.fromEntries(orderedRoleUsers.map((u) => [u.uid, u]));
     return selectedUids.map((uid) => byUid[uid]).filter(Boolean);
   });
 
   let availableUsersToAdd = $derived(
-    roleUsers.filter((u) => !selectedUids.includes(u.uid))
+    orderedRoleUsers.filter((u) => !selectedUids.includes(u.uid))
   );
 
   let isSubsetSelected = $derived(selectedUsers.length > 0);
+  let hasCustomOrder = $derived(!isSubsetSelected && customOrderUids.length > 0);
 
   let filteredUsers = $derived.by(() => {
-    let base = isSubsetSelected ? selectedUsers : roleUsers;
+    let base = isSubsetSelected ? selectedUsers : orderedRoleUsers;
     const q = searchQuery.trim().toLowerCase();
     if (q) {
       base = base.filter((u) => u.name.toLowerCase().includes(q));
@@ -225,6 +265,58 @@
     }
     return base;
   });
+
+  function handleMoveUser(uid, delta) {
+    if (isSubsetSelected) {
+      selectedUids = shiftUidInOrder(selectedUids, uid, delta);
+      return;
+    }
+    const baseUids = orderedRoleUsers.map((u) => u.uid);
+    const next = shiftUidInOrder(baseUids, uid, delta);
+    customOrderUids = next;
+    writeSavedOrderForRole(rosterRole, next);
+  }
+
+  function handleResetOrderAZ() {
+    customOrderUids = [];
+    writeSavedOrderForRole(rosterRole, []);
+  }
+
+  function handleRowDragStart(uid, e) {
+    draggedUid = uid;
+    if (e?.dataTransfer) {
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', uid);
+    }
+  }
+
+  function handleRowDragOver(targetUid, e) {
+    if (!draggedUid || draggedUid === targetUid) return;
+    e.preventDefault();
+    if (e?.dataTransfer) e.dataTransfer.dropEffect = 'move';
+    dragOverUid = targetUid;
+  }
+
+  function handleRowDrop(targetUid, e) {
+    e.preventDefault();
+    const srcUid = draggedUid || e?.dataTransfer?.getData('text/plain') || '';
+    draggedUid = '';
+    dragOverUid = '';
+    if (!srcUid || srcUid === targetUid) return;
+    if (isSubsetSelected) {
+      selectedUids = moveUidBeforeTarget(selectedUids, srcUid, targetUid);
+      return;
+    }
+    const baseUids = orderedRoleUsers.map((u) => u.uid);
+    const next = moveUidBeforeTarget(baseUids, srcUid, targetUid);
+    customOrderUids = next;
+    writeSavedOrderForRole(rosterRole, next);
+  }
+
+  function handleRowDragEnd() {
+    draggedUid = '';
+    dragOverUid = '';
+  }
 
   function handleAddSelectedUser(e) {
     const uid = e.currentTarget.value;
@@ -669,6 +761,14 @@
               >
                 Semua Pegawai (All)
               </button>
+            {:else if hasCustomOrder}
+              <button
+                type="button"
+                onclick={handleResetOrderAZ}
+                class="btn-secondary touch-manipulation w-full sm:w-auto py-2.5 sm:py-2 text-xs whitespace-nowrap"
+              >
+                Reset Urutan A–Z
+              </button>
             {/if}
           </div>
         </div>
@@ -763,7 +863,7 @@
       </div>
 
       <!-- Card per User -->
-      {#each displayRows as row (row.uid)}
+      {#each displayRows as row, rowIdx (row.uid)}
         <div class="card p-3.5 space-y-3">
           <div class="flex items-start justify-between gap-2 border-b border-slate-100 pb-2">
             <div class="min-w-0">
@@ -773,6 +873,28 @@
                 <strong class="text-teal-700">{formatHoursID(row.effectiveHours)}</strong>
               </div>
             </div>
+            {#if displayRows.length > 1 && !searchQuery.trim() && !onlyDirtyUsers}
+              <div class="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  disabled={rowIdx === 0}
+                  onclick={() => handleMoveUser(row.uid, -1)}
+                  aria-label={`Geser ${row.name} ke atas`}
+                  class="touch-manipulation rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-30"
+                >
+                  ▲
+                </button>
+                <button
+                  type="button"
+                  disabled={rowIdx === displayRows.length - 1}
+                  onclick={() => handleMoveUser(row.uid, 1)}
+                  aria-label={`Geser ${row.name} ke bawah`}
+                  class="touch-manipulation rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-30"
+                >
+                  ▼
+                </button>
+              </div>
+            {/if}
           </div>
 
           <div class="grid grid-cols-2 gap-2">
@@ -868,16 +990,63 @@
           </thead>
 
           <tbody>
-            {#each displayRows as row (row.uid)}
-              <tr class="border-b border-slate-100 hover:bg-slate-50/60">
-                <td class="sticky left-0 z-10 bg-white py-2 px-3 border-r border-slate-200 align-middle">
-                  <div class="font-semibold text-slate-800 truncate max-w-[200px]" title={row.name}>
-                    {row.name}
-                  </div>
-                  <div class="text-[10px] text-slate-500 mt-0.5 flex flex-wrap gap-x-1.5">
-                    <span><strong>{row.totalShifts}</strong> shift</span>
-                    <span class="text-slate-400">({row.countSummary})</span>
-                    <span class="text-teal-700 font-semibold">{formatHoursID(row.effectiveHours)}</span>
+            {#each displayRows as row, rowIdx (row.uid)}
+              <tr
+                draggable={displayRows.length > 1 && !searchQuery.trim() && !onlyDirtyUsers}
+                ondragstart={(e) => handleRowDragStart(row.uid, e)}
+                ondragover={(e) => handleRowDragOver(row.uid, e)}
+                ondrop={(e) => handleRowDrop(row.uid, e)}
+                ondragend={handleRowDragEnd}
+                class="border-b border-slate-100 hover:bg-slate-50/60 {dragOverUid === row.uid
+                  ? 'border-t-2 border-t-teal-500 bg-teal-50/40'
+                  : ''} {draggedUid === row.uid ? 'opacity-50' : ''}"
+              >
+                <td class="sticky left-0 z-10 bg-white py-2 px-2.5 border-r border-slate-200 align-middle">
+                  <div class="flex items-center justify-between gap-1.5">
+                    <div class="flex items-center gap-1.5 min-w-0">
+                      {#if displayRows.length > 1 && !searchQuery.trim() && !onlyDirtyUsers}
+                        <span
+                          class="cursor-grab active:cursor-grabbing text-slate-400 hover:text-slate-600 select-none text-xs leading-none shrink-0"
+                          title="Tarik untuk memindahkan urutan"
+                        >
+                          ⋮⋮
+                        </span>
+                      {/if}
+                      <div class="min-w-0">
+                        <div class="font-semibold text-slate-800 truncate max-w-[175px]" title={row.name}>
+                          {row.name}
+                        </div>
+                        <div class="text-[10px] text-slate-500 mt-0.5 flex flex-wrap gap-x-1.5">
+                          <span><strong>{row.totalShifts}</strong> shift</span>
+                          <span class="text-slate-400">({row.countSummary})</span>
+                          <span class="text-teal-700 font-semibold">{formatHoursID(row.effectiveHours)}</span>
+                        </div>
+                      </div>
+                    </div>
+                    {#if displayRows.length > 1 && !searchQuery.trim() && !onlyDirtyUsers}
+                      <div class="flex flex-col gap-0.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={rowIdx === 0}
+                          onclick={() => handleMoveUser(row.uid, -1)}
+                          title="Geser ke atas"
+                          aria-label={`Geser ${row.name} ke atas`}
+                          class="rounded border border-slate-200 bg-slate-50 hover:bg-teal-50 hover:border-teal-300 px-1 py-0 text-[9px] leading-tight text-slate-600 disabled:opacity-25"
+                        >
+                          ▲
+                        </button>
+                        <button
+                          type="button"
+                          disabled={rowIdx === displayRows.length - 1}
+                          onclick={() => handleMoveUser(row.uid, 1)}
+                          title="Geser ke bawah"
+                          aria-label={`Geser ${row.name} ke bawah`}
+                          class="rounded border border-slate-200 bg-slate-50 hover:bg-teal-50 hover:border-teal-300 px-1 py-0 text-[9px] leading-tight text-slate-600 disabled:opacity-25"
+                        >
+                          ▼
+                        </button>
+                      </div>
+                    {/if}
                   </div>
                 </td>
 

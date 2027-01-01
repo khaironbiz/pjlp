@@ -225,6 +225,47 @@ export function getMatrixCellColorClass(val, shiftIndexByCode = {}) {
   return palette[idx % palette.length];
 }
 
+export function applyCustomUserOrder(users = [], customOrderUids = []) {
+  if (!Array.isArray(users) || users.length === 0) return [];
+  if (!Array.isArray(customOrderUids) || customOrderUids.length === 0) {
+    return [...users];
+  }
+  const rankMap = new Map();
+  customOrderUids.forEach((uid, idx) => {
+    if (uid && !rankMap.has(uid)) {
+      rankMap.set(uid, idx);
+    }
+  });
+  return [...users].sort((a, b) => {
+    const ra = rankMap.has(a.uid) ? rankMap.get(a.uid) : Number.MAX_SAFE_INTEGER;
+    const rb = rankMap.has(b.uid) ? rankMap.get(b.uid) : Number.MAX_SAFE_INTEGER;
+    if (ra !== rb) return ra - rb;
+    return String(a.name || '').localeCompare(String(b.name || ''), 'id');
+  });
+}
+
+export function shiftUidInOrder(orderedUids = [], uid, delta = 0) {
+  const list = [...orderedUids];
+  const idx = list.indexOf(uid);
+  if (idx === -1 || !delta) return list;
+  const targetIdx = idx + delta;
+  if (targetIdx < 0 || targetIdx >= list.length) return list;
+  const [moved] = list.splice(idx, 1);
+  list.splice(targetIdx, 0, moved);
+  return list;
+}
+
+export function moveUidBeforeTarget(orderedUids = [], draggedUid, targetUid) {
+  if (!draggedUid || !targetUid || draggedUid === targetUid) return [...orderedUids];
+  const list = [...orderedUids];
+  const fromIdx = list.indexOf(draggedUid);
+  const toIdx = list.indexOf(targetUid);
+  if (fromIdx === -1 || toIdx === -1) return list;
+  const [moved] = list.splice(fromIdx, 1);
+  list.splice(toIdx, 0, moved);
+  return list;
+}
+
 export function getShiftBadgeClass(code, idx = 0) {
   if (code === 'P') return 'badge-green';
   if (code === 'S') return 'badge-yellow';
