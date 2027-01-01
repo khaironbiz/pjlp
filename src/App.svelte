@@ -124,6 +124,12 @@
         {#key appState.viewRevision}
           <FormView state={appState} {callbacks} />
         {/key}
+      {:else if appState.activeTab === 'supervisor_duty' && appState.currentUser?.role === 'supervisor'}
+        {#await import('./views/SupervisorDutyView.svelte')}
+          <div class="py-12 text-center text-sm text-slate-500">Memuat halaman penugasan ruangan...</div>
+        {:then { default: SupervisorDutyView }}
+          <SupervisorDutyView state={appState} {callbacks} />
+        {/await}
       {:else if appState.activeTab === 'shift_ops' && canViewReportRecap(appState.currentUser)}
         <ShiftOpsView state={appState} {callbacks} />
       {:else if (appState.activeTab === 'history' || appState.activeTab === 'report') && canViewReportRecap(appState.currentUser)}
@@ -138,6 +144,18 @@
         />
       {:else if appState.activeTab === 'asper_report' && (appState.currentUser?.role === 'asper' || canAccessAdminPanel(appState.currentUser))}
         <AsperReportView state={appState} {callbacks} />
+      {:else if appState.activeTab === 'chat'}
+        {#await import('./views/ChatView.svelte')}
+          <div class="py-12 text-center text-sm text-slate-500">Memuat halaman chat...</div>
+        {:then { default: ChatView }}
+          <ChatView state={appState} {callbacks} />
+        {/await}
+      {:else if appState.activeTab === 'profile'}
+        {#await import('./views/ProfileView.svelte')}
+          <div class="py-12 text-center text-sm text-slate-500">Memuat halaman profil...</div>
+        {:then { default: ProfileView }}
+          <ProfileView state={appState} {callbacks} />
+        {/await}
       {:else if appState.activeTab === 'roster' || !canAccessAdminPanel(appState.currentUser)}
         <RosterView state={appState} {callbacks} />
       {:else}

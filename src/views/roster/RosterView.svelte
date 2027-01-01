@@ -9,8 +9,11 @@
   } from '../../services/adminService.js';
   import {
     canAccessAdminPanel,
+    canManageRole,
     canManageRoster,
     canViewAllSupervisors,
+    getManagedRolesMessage,
+    normalizeManagedRoles,
     userHasAnyRole
   } from '../../services/authService.js';
   import { getMonthlyRosters } from '../../services/rosterService.js';
@@ -21,7 +24,6 @@
   import RosterBySdmSection from './RosterBySdmSection.svelte';
   import RosterMatrixSection from './RosterMatrixSection.svelte';
   import RosterWorkHoursSection from './RosterWorkHoursSection.svelte';
-  import SupervisorDutyCard from './SupervisorDutyCard.svelte';
   import { getDynamicRosterRoles, getRosterRoleMeta } from './rosterHelpers.js';
 
   let { state: appState, callbacks } = $props();
@@ -35,7 +37,12 @@
   let units = $derived(appState.units || []);
   let holidays = $derived(appState.holidays || []);
 
-  let canEdit = $derived(canManageRoster(currentUser));
+  let canEdit = $derived(canManageRoster(currentUser, rosterRole));
+  let showNoManagedRoleNotice = $derived(
+    userHasAnyRole(currentUser, ['manajemen']) &&
+      !userHasAnyRole(currentUser, ['admin', 'karu']) &&
+      !canManageRole(currentUser, rosterRole)
+  );
   let isPersonalRosterOnly = $derived(
     !canEdit && !canViewAllSupervisors(currentUser) && !userHasAnyRole(currentUser, ['supervisor'])
   );
@@ -60,6 +67,11 @@
     untrack(() => {
       const u = appState.currentUser;
       const roles = getDynamicRosterRoles();
+      const managed = normalizeManagedRoles(u);
+      if (userHasAnyRole(u, ['manajemen']) && !userHasAnyRole(u, ['admin', 'karu']) && managed.length > 0) {
+        const firstManaged = roles.find((r) => managed.includes(r.roleId));
+        if (firstManaged) return firstManaged.roleId;
+      }
       if (canManageRoster(u) || canViewAllSupervisors(u)) return 'supervisor';
       const matched = roles.find((r) => userHasAnyRole(u, [r.roleId]));
       return matched ? matched.roleId : 'supervisor';
@@ -71,6 +83,7 @@
   let CleanerPlacementViewComp = $state(null);
   let SwapInboxSectionComp = $state(null);
   let SwapRequestDialogComp = $state(null);
+  let LeaveSectionComp = $state(null);
   let swapPendingCount = $state(0);
   let swapModalOpen = $state(false);
   let swapInitialSlot = $state(null);
@@ -93,6 +106,11 @@
     if (mode === 'swap' && !SwapInboxSectionComp) {
       import('./SwapInboxSection.svelte').then((mod) => {
         SwapInboxSectionComp = mod.default;
+      });
+    }
+    if (mode === 'leave' && !LeaveSectionComp) {
+      import('./LeaveSection.svelte').then((mod) => {
+        LeaveSectionComp = mod.default;
       });
     }
   });
@@ -128,7 +146,6 @@
   let rosterMap = $state({});
   let roleShiftSchedules = $state({});
   let activeShifts = $state(DEFAULT_ROLE_SHIFT_LIST);
-  let dutyRefreshTrigger = $state(0);
 
   let roleMeta = $derived(getRosterRoleMeta(rosterRole, rosterRoles));
   let roleUsers = $derived(getUsersForRole(rosterRole));
@@ -165,18 +182,12 @@
 
   function handleRosterSaved(dateIso, savedDoc) {
     rosterMap = { ...rosterMap, [dateIso]: savedDoc };
-    if (rosterRole === 'supervisor') {
-      dutyRefreshTrigger += 1;
-    }
   }
 
   function handleRosterDeleted(dateIso) {
     const next = { ...rosterMap };
     delete next[dateIso];
     rosterMap = next;
-    if (rosterRole === 'supervisor') {
-      dutyRefreshTrigger += 1;
-    }
   }
 
   function handleRosterBatchSaved(savedByDate = {}) {
@@ -185,9 +196,6 @@
       next[dateIso] = { ...(next[dateIso] || {}), ...savedDoc };
     }
     rosterMap = next;
-    if (rosterRole === 'supervisor') {
-      dutyRefreshTrigger += 1;
-    }
   }
 </script>
 
@@ -246,6 +254,12 @@
         {/if}
       </div>
     </div>
+
+    {#if showNoManagedRoleNotice}
+      <div class="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 no-print">
+        {getManagedRolesMessage(roleMeta.label)}
+      </div>
+    {/if}
 
     <!-- Toolbar Mode & Periode -->
     <div class="card p-4 flex flex-wrap items-end justify-between gap-3 no-print">
@@ -307,6 +321,15 @@
                 </span>
               {/if}
             </button>
+            <button
+              type="button"
+              onclick={() => (mode = 'leave')}
+              class="whitespace-nowrap shrink-0 flex-1 sm:flex-initial px-3 py-2 text-xs font-semibold touch-manipulation inline-flex items-center justify-center gap-1.5 {mode === 'leave'
+                ? 'bg-teal-600 text-white'
+                : 'text-slate-600 hover:bg-slate-100'}"
+            >
+              <span>Cuti</span>
+            </button>
             {#if rosterRole === 'cleaner'}
               <button
                 type="button"
@@ -342,21 +365,6 @@
       </div>
     </div>
 
-    <!-- Kartu Penugasan Ruangan Supervisi (Khusus Tab Supervisor) -->
-    {#if rosterRole === 'supervisor' && !loading && !loadError}
-      <SupervisorDutyCard
-        {currentUser}
-        {activeUnits}
-        {unitNamesMap}
-        {activeShifts}
-        {roleShiftSchedules}
-        {rosterMap}
-        refreshTrigger={dutyRefreshTrigger}
-        onRosterDocUpdated={handleRosterSaved}
-        {callbacks}
-      />
-    {/if}
-
     <!-- Konten Mode Aktif -->
     {#if mode === 'swap'}
       {#if SwapInboxSectionComp}
@@ -370,7 +378,6 @@
           onOpenRequestModal={(slot) => openSwapDialog(slot)}
           onSwapApproved={() => {
             loadMonthData();
-            if (rosterRole === 'supervisor') dutyRefreshTrigger += 1;
           }}
           onPendingCountChange={(c) => (swapPendingCount = c)}
           onToast={callbacks.onToast}
@@ -378,6 +385,23 @@
       {:else}
         <div class="card p-8 text-center text-sm text-slate-500">
           Memuat modul Tukar Jadwal...
+        </div>
+      {/if}
+    {:else if mode === 'leave'}
+      {#if LeaveSectionComp}
+        <LeaveSectionComp
+          {currentUser}
+          roleId={rosterRole}
+          {users}
+          {units}
+          {holidays}
+          personalOnly={false}
+          onLeaveUpdated={() => loadMonthData()}
+          {callbacks}
+        />
+      {:else}
+        <div class="card p-8 text-center text-sm text-slate-500">
+          Memuat modul Pengajuan Cuti...
         </div>
       {/if}
     {:else if mode === 'cleaner-placements' && rosterRole === 'cleaner'}
@@ -449,6 +473,9 @@
         {rosterRole}
         {roleMeta}
         {roleUsers}
+        {users}
+        {rosterRoles}
+        {roleShiftSchedules}
         {year}
         {month}
         {activeShifts}

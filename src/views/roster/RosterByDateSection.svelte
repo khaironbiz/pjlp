@@ -1,5 +1,6 @@
 <script>
   import { recordAuditLog } from '../../services/adminService.js';
+  import { getLeaveBadgeClass } from '../../services/leaveService.js';
   import {
     deleteRosterDate,
     normalizeShiftSlots,
@@ -85,7 +86,7 @@
       .filter(Boolean);
   }
 
-  function buildSlotDisplayItems(rawSlot, shiftAssignments = null, shiftConfirmations = null, isToday = false) {
+  function buildSlotDisplayItems(rawSlot, shiftAssignments = null, shiftConfirmations = null, isToday = false, dateLeaves = null) {
     const slots = normalizeShiftSlots(rawSlot);
     const roomsByOwnerKey = {};
     if (shiftAssignments) {
@@ -101,10 +102,12 @@
       const displayName = userNameByUid[slot.uid] || slot.name || slot.uid;
       const rooms = roomsByOwnerKey[slot.uid] || roomsByOwnerKey[displayName] || [];
       const conf = shiftConfirmations?.[slot.uid] || null;
+      const leave = dateLeaves?.[slot.uid] || null;
       return {
         uid: slot.uid,
         displayName,
         swappedFrom: slot.swappedFrom || null,
+        leave,
         rooms,
         conf,
         confTime: formatConfirmationTime(conf?.confirmedAt),
@@ -125,7 +128,8 @@
           r?.shifts?.[sh.code],
           isSupervisorRole ? r?.assignments?.[sh.code] : null,
           r?.confirmations?.[sh.code] || null,
-          isToday
+          isToday,
+          r?.leaves || null
         )
       }));
       return { d, r, isToday, hol, shiftCols };
@@ -433,6 +437,14 @@
                                 ⇄ Tukar
                               </span>
                             {/if}
+                            {#if slot.leave}
+                              <span
+                                title={`${slot.leave.label || 'Cuti'}${slot.leave.isHospitalized ? ' (Dirawat)' : ''}: ${slot.leave.startDate} s.d. ${slot.leave.endDate}`}
+                                class="inline-flex items-center rounded-full border px-1.5 py-0.5 text-[10px] font-bold {getLeaveBadgeClass(slot.leave.leaveType)}"
+                              >
+                                {slot.leave.shortLabel || 'CT'}
+                              </span>
+                            {/if}
                             {#if slot.conf?.status === 'confirmed'}
                               <span class="inline-flex items-center rounded-full bg-emerald-100 text-emerald-800 px-2 py-0.5 text-[10px] font-semibold">
                                 ✓ Hadir{slot.confTime ? ` (${slot.confTime})` : ''}
@@ -520,6 +532,14 @@
                                 class="inline-flex items-center rounded-full bg-indigo-50 border border-indigo-200 text-indigo-700 px-1.5 py-0.5 text-[10px] font-semibold"
                               >
                                 ⇄ Tukar
+                              </span>
+                            {/if}
+                            {#if slot.leave}
+                              <span
+                                title={`${slot.leave.label || 'Cuti'}${slot.leave.isHospitalized ? ' (Dirawat)' : ''}: ${slot.leave.startDate} s.d. ${slot.leave.endDate}`}
+                                class="inline-flex items-center rounded-full border px-1.5 py-0.5 text-[10px] font-bold {getLeaveBadgeClass(slot.leave.leaveType)}"
+                              >
+                                {slot.leave.shortLabel || 'CT'}
                               </span>
                             {/if}
                             {#if slot.conf?.status === 'confirmed'}

@@ -1,0 +1,65 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "chat_email_lookup": {
+      "$emailKey": {
+        ".read": "auth != null",
+        ".write": "auth != null && ((!data.exists() && newData.child('uid').val() === auth.uid) || (data.exists() && data.child('uid').val() === auth.uid))"
+      }
+    },
+    "chat_contacts": {
+      "$ownerUid": {
+        ".read": "auth != null && auth.uid === $ownerUid",
+        "$targetUid": {
+          ".write": "auth != null && (auth.uid === $ownerUid || auth.uid === $targetUid)"
+        }
+      }
+    },
+    "chats": {
+      "$chatId": {
+        ".read": "auth != null && (root.child('chat_members/' + $chatId + '/' + auth.uid).exists() || $chatId.beginsWith('room_'))",
+        ".write": "auth != null && ((!data.exists() && (newData.child('createdBy').val() === auth.uid || $chatId.beginsWith('room_'))) || root.child('chat_members/' + $chatId + '/' + auth.uid).exists())"
+      }
+    },
+    "chat_members": {
+      "$chatId": {
+        ".read": "auth != null && (data.child(auth.uid).exists() || $chatId.beginsWith('room_'))",
+        "$uid": {
+          ".write": "auth != null && (auth.uid === $uid || root.child('chat_members/' + $chatId + '/' + auth.uid).exists() || root.child('chats/' + $chatId + '/createdBy').val() === auth.uid)"
+        }
+      }
+    },
+    "user_chats": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        "$chatId": {
+          ".write": "auth != null && (auth.uid === $uid || root.child('chat_members/' + $chatId + '/' + auth.uid).exists())"
+        }
+      }
+    },
+    "chat_messages": {
+      "$chatId": {
+        ".read": "auth != null && root.child('chat_members/' + $chatId + '/' + auth.uid).exists()",
+        ".indexOn": ["createdAt"],
+        "$messageId": {
+          ".write": "auth != null && root.child('chat_members/' + $chatId + '/' + auth.uid).exists() && ((!data.exists() && newData.child('senderUid').val() === auth.uid) || (data.exists() && data.child('senderUid').val() === auth.uid))"
+        }
+      }
+    },
+    "chat_presence": {
+      "$uid": {
+        ".read": "auth != null",
+        ".write": "auth != null && auth.uid === $uid"
+      }
+    },
+    "chat_typing": {
+      "$chatId": {
+        ".read": "auth != null && root.child('chat_members/' + $chatId + '/' + auth.uid).exists()",
+        "$uid": {
+          ".write": "auth != null && auth.uid === $uid && root.child('chat_members/' + $chatId + '/' + auth.uid).exists()"
+        }
+      }
+    }
+  }
+}

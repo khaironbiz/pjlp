@@ -168,7 +168,11 @@ match /role_tasks/{roleId} {
 ## 7. Catatan Teknis & Potensi Pengembangan
 
 Hasil audit kode menunjukkan beberapa poin teknis yang perlu diperhatikan:
-1. **Sinkronisasi Permission Dinamis vs `firestore.rules`**:
+1. **Role yang Dikelola untuk `manajemen` (`managedRoles`) *(Sudah Diimplementasikan)***:
+   - Dokumen `users/{uid}`, `user_invites/{email}`, dan entri `app_settings/users_directory` menyimpan field `managedRoles: string[]` khusus pengguna dengan role `manajemen` (contoh: `['asper', 'pramu_saji']`).
+   - Bersifat **strict / fail-closed**: bila `managedRoles` kosong atau tidak berisi role target, akun `manajemen` tidak memiliki akses mengelola role tersebut dan UI menampilkan pesan agar Admin menambahkan role terkait.
+   - Cakupan hak kelola mencakup **Roster (`shift_rosters`)**, **Penempatan Harian (`cleaner_placements`, `asper_placements`)**, serta **Verifikasi/Persetujuan Laporan (`cleaner_reports`, `asper_reports`)** dan ditegakkan di klien (`canManageRole(user, roleId)`) maupun di `firestore.rules`.
+2. **Sinkronisasi Permission Dinamis vs `firestore.rules`**:
    - 9 permission di `roles/{roleId}` saat ini dievaluasi di sisi klien (`roleHasPermission`), sedangkan `firestore.rules` masih mengecek `roleId` secara statis (`hasRole(['admin', 'karu'])`, dsb.). Jika Admin memberikan izin `manageRoster` atau `lockReport` ke role kustom, aturan Firestore tetap akan menolaknya kecuali `firestore.rules` juga diselaraskan atau mengecek dokumen `roles`.
 2. **Integrasi Role Kustom ke Modul Roster (`ROSTER_ROLES`)**:
    - Role kustom dengan `isPjlpService: true` sudah otomatis terintegrasi ke Ploting Ruangan, Briefing, dan Inspeksi v2, namun `ROSTER_ROLES` di [roleService.js](file:///c:/xampp/htdocs/rspon/pjlp/src/services/roleService.js#L53-L60) masih statis (6 role bawaan), sehingga role kustom belum otomatis memiliki tab jadwal di `rosterView.js`.

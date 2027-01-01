@@ -281,3 +281,27 @@ export async function uploadUserStorageDocument(uid, docKey, file, existingRecor
     }
   });
 }
+
+/**
+ * Hapus berkas storage (foto | ijazah | bpjs) dari Firebase Storage dan kosongkan metadata pada `user_documents/{uid}`.
+ */
+export async function removeUserStorageDocument(uid, docKey, existingRecord = null) {
+  if (!uid) throw new Error('UID pengguna tidak valid.');
+  if (!['foto', 'ijazah', 'bpjs'].includes(docKey)) {
+    throw new Error('Jenis berkas storage tidak valid.');
+  }
+
+  if (isFirebaseConfigured && db && storage && existingRecord?.storagePath) {
+    try {
+      await deleteObject(ref(storage, existingRecord.storagePath));
+    } catch (err) {
+      if (err?.code !== 'storage/object-not-found') {
+        console.warn('Gagal menghapus file di Storage:', err);
+      }
+    }
+  }
+
+  return patchUserDocumentRecord(uid, {
+    [docKey]: null
+  });
+}

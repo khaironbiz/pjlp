@@ -20,6 +20,14 @@ service cloud.firestore {
           || ('roles' in userDoc() && userDoc().roles.hasAny(allowedRoles))
         );
     }
+    // Strict / fail-closed: Manajemen hanya dapat mengelola role yang tercantum di managedRoles
+    function canManageRole(targetRole) {
+      return hasRole(['admin'])
+        || (hasRole(['manajemen'])
+            && 'managedRoles' in userDoc()
+            && userDoc().managedRoles is list
+            && targetRole in userDoc().managedRoles);
+    }
     function canAccessUnit(unitId) {
       return hasRole(['admin', 'manajemen'])
         || (isActiveUser() && unitId in userDoc().units);
@@ -69,8 +77,9 @@ service cloud.firestore {
     }
 
     match /users/{uid} {
+      // Tahap 4 Skalabilitas & Privasi: role lapangan hanya baca profil sendiri; daftar nama ringan melalui app_settings/users_directory
       allow read: if (isSignedIn() && request.auth.uid == uid)
-        || hasRole(['supervisor', 'cleaner', 'asper', 'pramu_saji', 'porter', 'keamanan', 'karu', 'manajemen', 'admin']);
+        || hasRole(['admin', 'manajemen', 'karu', 'supervisor']);
       allow create: if hasRole(['admin'])
         || (isSignedIn()
             && request.auth.uid == uid
@@ -80,6 +89,7 @@ service cloud.firestore {
             && get(invitePath()).data.active == true
             && request.resource.data.role == get(invitePath()).data.role
             && (!('roles' in get(invitePath()).data) || request.resource.data.roles == get(invitePath()).data.roles)
+            && (!('managedRoles' in get(invitePath()).data) || !('managedRoles' in request.resource.data) || request.resource.data.managedRoles == get(invitePath()).data.managedRoles)
             && request.resource.data.units == get(invitePath()).data.units
             && request.resource.data.active == true)
         || (isSignedIn()
@@ -95,7 +105,39 @@ service cloud.firestore {
             && isRegTokenNotExpired(get(regTokenPath(request.resource.data.registrationTokenId)).data)
             && get(regTokenPath(request.resource.data.registrationTokenId)).data.usedCount < get(regTokenPath(request.resource.data.registrationTokenId)).data.quota
             && request.resource.data.requestedRole == get(regTokenPath(request.resource.data.registrationTokenId)).data.roleId);
-      allow update, delete: if hasRole(['admin']);
+      allow update: if hasRole(['admin'])
+        || (isSignedIn()
+            && request.auth.uid == uid
+            && resource.data.active == true
+            && request.resource.data.diff(resource.data).affectedKeys()
+                 .hasOnly([
+                   'firstName',
+                   'lastName',
+                   'displayName',
+                   'whatsapp',
+                   'username',
+                   'gender',
+                   'birthDate',
+                   'educationLevel',
+                   'maritalStatus',
+                   'photoUrl',
+                   'updatedAt',
+                   'serverUpdatedAt'
+                 ]));
+      allow delete: if hasRole(['admin']);
+    }
+
+    match /usernames/{username} {
+      // Indeks ringan keunikan username global (tanpa mengekspos dokumen /users)
+      allow get: if isActiveUser();
+      allow list: if false;
+      allow create: if isActiveUser()
+        && request.resource.data.uid == request.auth.uid;
+      allow update: if isActiveUser()
+        && resource.data.uid == request.auth.uid
+        && request.resource.data.uid == request.auth.uid;
+      allow delete: if hasRole(['admin'])
+        || (isActiveUser() && resource.data.uid == request.auth.uid);
     }
 
     function isAssignedInRoster(dateId, shiftCode, unitId) {
@@ -183,8 +225,12 @@ service cloud.firestore {
 
     match /shift_rosters/{dateId} {
       allow read: if isActiveUser();
-      allow create, delete: if hasRole(['admin', 'karu']);
+      allow create: if hasRole(['admin', 'karu'])
+        || ('roleId' in request.resource.data && canManageRole(request.resource.data.roleId));
+      allow delete: if hasRole(['admin', 'karu'])
+        || ('roleId' in resource.data && canManageRole(resource.data.roleId));
       allow update: if hasRole(['admin', 'karu'])
+        || ('roleId' in resource.data && canManageRole(resource.data.roleId))
         || isValidSupervisorSwapRosterUpdate(dateId)
         || (hasRole(['supervisor'])
             && (!('roleId' in resource.data) || resource.data.roleId == 'supervisor')
@@ -192,6 +238,16 @@ service cloud.firestore {
         || (((!('roleId' in resource.data) && hasRole(['supervisor']))
              || ('roleId' in resource.data && hasRole([resource.data.roleId])))
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['confirmations', 'updatedAt', 'serverUpdatedAt']));
+
+      // Tahap 3 Skalabilitas: konfirmasi kehadiran terpisah per pegawai agar bebas write contention
+      match /attendance_confirmations/{confirmId} {
+        allow read: if isActiveUser();
+        allow create, update: if isActiveUser()
+          && request.resource.data.uid == request.auth.uid
+          && request.resource.data.shiftCode is string
+          && request.resource.data.status in ['confirmed', 'declined'];
+        allow delete: if hasRole(['admin', 'karu']);
+      }
     }
 
     match /shift_swap_requests/{swapId} {
@@ -242,6 +298,52 @@ service cloud.firestore {
       allow write: if hasRole(['admin']);
     }
 
+    match /leave_requests/{leaveId} {
+      allow read: if isActiveUser()
+        && (resource.data.uid == request.auth.uid
+            || hasRole(['admin', 'manajemen', 'karu', 'supervisor']));
+      allow create: if hasRole(['admin'])
+        || (isActiveUser()
+            && request.resource.data.uid == request.auth.uid
+            && request.resource.data.status == 'pending'
+            && request.resource.data.source == 'self');
+      allow update: if hasRole(['admin'])
+        || (canManageRole(resource.data.roleId)
+            && resource.data.uid != request.auth.uid
+            && resource.data.status == 'pending'
+            && request.resource.data.status in ['approved', 'rejected']
+            && request.resource.data.uid == resource.data.uid
+            && request.resource.data.roleId == resource.data.roleId
+            && request.resource.data.leaveType == resource.data.leaveType
+            && request.resource.data.startDate == resource.data.startDate
+            && request.resource.data.endDate == resource.data.endDate)
+        || (hasRole(['karu'])
+            && resource.data.uid != request.auth.uid
+            && resource.data.status == 'pending'
+            && request.resource.data.status in ['approved', 'rejected']
+            && 'units' in resource.data
+            && resource.data.units is list
+            && resource.data.units.size() > 0
+            && 'units' in userDoc()
+            && userDoc().units is list
+            && resource.data.units.hasAny(userDoc().units)
+            && request.resource.data.uid == resource.data.uid
+            && request.resource.data.roleId == resource.data.roleId
+            && request.resource.data.leaveType == resource.data.leaveType
+            && request.resource.data.startDate == resource.data.startDate
+            && request.resource.data.endDate == resource.data.endDate)
+        || (isActiveUser()
+            && resource.data.uid == request.auth.uid
+            && resource.data.status == 'pending'
+            && request.resource.data.status == 'cancelled'
+            && request.resource.data.uid == resource.data.uid
+            && request.resource.data.roleId == resource.data.roleId
+            && request.resource.data.leaveType == resource.data.leaveType
+            && request.resource.data.startDate == resource.data.startDate
+            && request.resource.data.endDate == resource.data.endDate);
+      allow delete: if hasRole(['admin']);
+    }
+
     match /daily_activity_plans/{planId} {
       allow read: if (isActiveUser() && resource.data.uid == request.auth.uid)
         || hasRole(['admin', 'karu', 'manajemen', 'supervisor']);
@@ -288,6 +390,7 @@ service cloud.firestore {
             && request.resource.data.cleaner.uid == request.auth.uid
             && request.resource.data.verification.locked == false);
       allow update: if hasRole(['admin', 'supervisor', 'karu'])
+        || canManageRole('cleaner')
         || (hasRole(['cleaner'])
             && resource.data.cleaner.uid == request.auth.uid
             && resource.data.verification.locked == false
@@ -302,12 +405,12 @@ service cloud.firestore {
     match /cleaner_placements/{placementId} {
       allow read: if (isActiveUser() && resource.data.cleaner.uid == request.auth.uid)
         || hasRole(['admin', 'manajemen', 'supervisor', 'karu']);
-      allow create: if hasRole(['admin', 'manajemen'])
+      allow create: if canManageRole('cleaner')
         || (hasRole(['cleaner'])
             && request.resource.data.cleaner.uid == request.auth.uid
             && request.resource.data.source == 'cleaner_proposed'
             && request.resource.data.status == 'proposed');
-      allow update: if hasRole(['admin', 'manajemen'])
+      allow update: if canManageRole('cleaner')
         || (hasRole(['supervisor'])
             && request.resource.data.cleaner.uid == resource.data.cleaner.uid
             && request.resource.data.date == resource.data.date
@@ -322,7 +425,7 @@ service cloud.firestore {
             && request.resource.data.date == resource.data.date
             && request.resource.data.shiftCode == resource.data.shiftCode
             && request.resource.data.status == 'proposed');
-      allow delete: if hasRole(['admin', 'manajemen'])
+      allow delete: if canManageRole('cleaner')
         || (hasRole(['cleaner'])
             && resource.data.cleaner.uid == request.auth.uid
             && resource.data.source == 'cleaner_proposed'
@@ -332,12 +435,12 @@ service cloud.firestore {
     match /asper_placements/{placementId} {
       allow read: if (isActiveUser() && resource.data.asper.uid == request.auth.uid)
         || hasRole(['admin', 'manajemen', 'supervisor', 'karu']);
-      allow create: if hasRole(['admin', 'manajemen'])
+      allow create: if canManageRole('asper')
         || (hasRole(['asper'])
             && request.resource.data.asper.uid == request.auth.uid
             && request.resource.data.source == 'asper_proposed'
             && request.resource.data.status == 'proposed');
-      allow update: if hasRole(['admin', 'manajemen'])
+      allow update: if canManageRole('asper')
         || (hasRole(['supervisor', 'karu'])
             && request.resource.data.asper.uid == resource.data.asper.uid
             && request.resource.data.date == resource.data.date
@@ -352,7 +455,7 @@ service cloud.firestore {
             && request.resource.data.date == resource.data.date
             && request.resource.data.shiftCode == resource.data.shiftCode
             && request.resource.data.status == 'proposed');
-      allow delete: if hasRole(['admin', 'manajemen'])
+      allow delete: if canManageRole('asper')
         || (hasRole(['asper'])
             && resource.data.asper.uid == request.auth.uid
             && resource.data.source == 'asper_proposed'
@@ -367,7 +470,7 @@ service cloud.firestore {
             && request.resource.data.asper.uid == request.auth.uid
             && request.resource.data.verification.locked == false);
       allow update: if hasRole(['admin'])
-        || (hasRole(['manajemen', 'supervisor', 'karu'])
+        || ((canManageRole('asper') || hasRole(['supervisor', 'karu']))
             && request.resource.data.asper.uid == resource.data.asper.uid
             && request.resource.data.status in ['approved', 'revision']
             && request.resource.data.diff(resource.data).affectedKeys()

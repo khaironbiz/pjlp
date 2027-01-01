@@ -22,7 +22,8 @@
       { id: 'announcement', label: 'Pengumuman' },
       { id: 'backup', label: 'Backup' },
       { id: 'institution', label: 'Perusahaan & Logo' },
-      { id: 'holidays', label: 'Hari Libur' }
+      { id: 'holidays', label: 'Hari Libur' },
+      { id: 'leave_master', label: 'Master Cuti' }
     ]
   };
 
@@ -42,7 +43,8 @@
     announcement: () => import('./AnnouncementSection.svelte'),
     backup: () => import('./BackupSection.svelte'),
     institution: () => import('./InstitutionSection.svelte'),
-    holidays: () => import('./HolidaysSection.svelte')
+    holidays: () => import('./HolidaysSection.svelte'),
+    leave_master: () => import('./LeaveMasterSection.svelte')
   };
 
   let { state: appState, callbacks, section = 'admin_rooms' } = $props();

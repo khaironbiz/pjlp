@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildHashRoute,
+  canAccessShiftOps,
   getDefaultTabForUser,
   getVisibleTabs,
   isTabAllowed,
@@ -41,6 +42,10 @@ describe('Hash Router & RBAC Guards (router.svelte.js)', () => {
     expect(isTabAllowed('admin_users', supervisor)).toBe(false);
     expect(isTabAllowed('shift_ops', supervisor)).toBe(true);
     expect(isTabAllowed('shift_ops', cleaner)).toBe(false);
+    expect(isTabAllowed('profile', admin)).toBe(true);
+    expect(isTabAllowed('profile', supervisor)).toBe(true);
+    expect(isTabAllowed('profile', cleaner)).toBe(true);
+    expect(parseHashRoute('#/profile')).toEqual({ tab: 'profile', subTab: '' });
 
     // Multi-role: menu cleaner hanya tampil saat role aktif = cleaner
     expect(isTabAllowed('cleaner_form', multiRoleCleaner)).toBe(false);
@@ -58,5 +63,46 @@ describe('Hash Router & RBAC Guards (router.svelte.js)', () => {
     const cleanerIds = getVisibleTabs({ ...asperCleaner, role: 'cleaner' }).map((t) => t.id);
     expect(cleanerIds).toContain('cleaner_form');
     expect(cleanerIds).not.toContain('asper_report');
+  });
+
+  it('restricts shift_ops for manajemen unless PJLP coordinator or managing supervisor', () => {
+    const mgtBiasa = {
+      uid: 'm-biasa',
+      role: 'manajemen',
+      roles: ['manajemen'],
+      managedRoles: ['asper', 'pramu_saji'],
+      active: true
+    };
+    const mgtSpv = {
+      uid: 'm-spv',
+      role: 'manajemen',
+      roles: ['manajemen'],
+      managedRoles: ['supervisor'],
+      active: true
+    };
+    const instWithCoord = {
+      pjlpCoordinator: { uid: 'm-coord', name: 'Koordinator PJLP', delegateUid: 'm-del' }
+    };
+    const mgtCoord = {
+      uid: 'm-coord',
+      role: 'manajemen',
+      roles: ['manajemen'],
+      managedRoles: [],
+      active: true
+    };
+
+    expect(getDefaultTabForUser(mgtBiasa, instWithCoord)).toBe('history');
+    expect(canAccessShiftOps(mgtBiasa, instWithCoord)).toBe(false);
+    expect(isTabAllowed('shift_ops', mgtBiasa, instWithCoord)).toBe(false);
+    expect(getVisibleTabs(mgtBiasa, 0, instWithCoord).map((t) => t.id)).not.toContain('shift_ops');
+    expect(getVisibleTabs(mgtBiasa, 0, instWithCoord).map((t) => t.id)).toContain('history');
+
+    expect(canAccessShiftOps(mgtSpv, instWithCoord)).toBe(true);
+    expect(getDefaultTabForUser(mgtSpv, instWithCoord)).toBe('history');
+    expect(getVisibleTabs(mgtSpv, 0, instWithCoord).map((t) => t.id)).toContain('shift_ops');
+
+    expect(canAccessShiftOps(mgtCoord, instWithCoord)).toBe(true);
+    expect(getDefaultTabForUser(mgtCoord, instWithCoord)).toBe('history');
+    expect(getVisibleTabs(mgtCoord, 0, instWithCoord).map((t) => t.id)).toContain('shift_ops');
   });
 });

@@ -46,6 +46,32 @@ export function userHasAnyRole(user, allowedRoles) {
   return allowedRoles.some((r) => roles.includes(r));
 }
 
+export function normalizeManagedRoles(user) {
+  if (!user || !Array.isArray(user.managedRoles)) return [];
+  return [
+    ...new Set(
+      user.managedRoles
+        .map((r) => String(r || '').trim().toLowerCase())
+        .filter(Boolean)
+    )
+  ];
+}
+
+export function canManageRole(user, roleId) {
+  if (!user || user.active === false) return false;
+  const roles = normalizeUserRoles(user);
+  if (roles.includes('admin')) return true;
+  if (!roles.includes('manajemen')) return false;
+  const target = String(roleId || '').trim().toLowerCase();
+  if (!target) return false;
+  // Strict / fail-closed: jika managedRoles kosong, belum punya akses ke role mana pun
+  return normalizeManagedRoles(user).includes(target);
+}
+
+export function getManagedRolesMessage(roleLabel) {
+  return `Akun Manajemen Anda belum memiliki akses untuk mengelola role ${roleLabel}. Hubungi Admin untuk menambahkan role tersebut pada profil Anda.`;
+}
+
 export function isGuestUser(user) {
   if (!user) return false;
   const roles = normalizeUserRoles(user);
@@ -235,8 +261,14 @@ export function canDeleteReport(user) {
   return Boolean(user && user.active && roleHasPermission(user.role, 'deleteReport'));
 }
 
-export function canManageRoster(user) {
-  return Boolean(user && user.active && roleHasPermission(user.role, 'manageRoster'));
+export function canManageRoster(user, roleId = null) {
+  if (!user || !user.active) return false;
+  if (roleHasPermission(user.role, 'manageRoster')) return true;
+  if (userHasAnyRole(user, ['manajemen'])) {
+    if (roleId) return canManageRole(user, roleId);
+    return normalizeManagedRoles(user).length > 0;
+  }
+  return false;
 }
 
 export function canViewAllSupervisors(user) {
@@ -304,6 +336,8 @@ async function resolveOrClaimUserProfile(fbUser) {
         email: profile.email || fbUser.email || '',
         ...profile,
         roles,
+        managedRoles: roles.includes('manajemen') ? normalizeManagedRoles(profile) : [],
+        isShiftWorker: profile.isShiftWorker !== false,
         role: getSavedActiveRole(fbUser.uid, roles),
         active: true
       }
@@ -323,6 +357,7 @@ async function resolveOrClaimUserProfile(fbUser) {
           return { status: 'inactive' };
         }
         const roles = normalizeUserRoles(invite);
+        const managedRoles = roles.includes('manajemen') ? normalizeManagedRoles(invite) : [];
         const newProfile = {
           username: invite.username || emailLower.split('@')[0],
           email: emailLower,
@@ -332,6 +367,7 @@ async function resolveOrClaimUserProfile(fbUser) {
           ...(invite.whatsapp ? { whatsapp: invite.whatsapp } : {}),
           role: roles[0],
           roles,
+          ...(managedRoles.length > 0 ? { managedRoles } : {}),
           units: Array.isArray(invite.units) ? invite.units : [],
           active: true,
           updatedAt: serverTimestamp()
@@ -547,34 +583,130 @@ export async function changeCurrentPassword(newPassword, currentUser) {
   writeLocalUsers(users);
 }
 
-const USERS_CACHE_TTL_MS = 2 * 60 * 1000; // 2 menit
+const USERS_CACHE_TTL_MS = 2 * 60 * 1000; // 2 menit (cache penuh admin)
+export const USERS_DIRECTORY_DOC_ID = 'users_directory';
+export const USERS_DIR_CACHE_KEY = 'pjlp_users_directory_cache_v1';
+const USERS_DIR_CACHE_TTL_MS = 10 * 60 * 1000; // 10 menit (direktori ringan)
+
 let cachedAllUsers = null;
 let cachedAllUsersAt = 0;
 let cachedActiveUsers = null;
 let cachedActiveUsersAt = 0;
+
+export function buildDirectoryEntry(u) {
+  if (!u || !u.uid) return null;
+  const roles = normalizeUserRoles(u);
+  const managedRoles = roles.includes('manajemen') ? normalizeManagedRoles(u) : [];
+  return {
+    uid: String(u.uid),
+    displayName: String(u.displayName || '').trim(),
+    username: String(u.username || '').trim(),
+    role: roles[0],
+    roles,
+    ...(managedRoles.length > 0 ? { managedRoles } : {}),
+    isShiftWorker: u.isShiftWorker !== false && u.isShiftWorker !== 'false',
+    units: Array.isArray(u.units) ? u.units.filter(Boolean).map(String) : [],
+    active: u.active !== false && u.active !== 'false'
+  };
+}
+
+export function normalizeDirectoryItems(rawItems) {
+  if (!Array.isArray(rawItems)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of rawItems) {
+    if (!item || item.isInvite) continue;
+    if (item.active === false || item.active === 'false') continue;
+    if (isGuestUser(item)) continue;
+    const entry = buildDirectoryEntry(item);
+    if (!entry || seen.has(entry.uid)) continue;
+    seen.add(entry.uid);
+    out.push(entry);
+  }
+  return out.sort((a, b) =>
+    String(a.displayName || a.username || '').localeCompare(
+      String(b.displayName || b.username || ''),
+      'id'
+    )
+  );
+}
+
+function readDirectoryCache() {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(USERS_DIR_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || !Array.isArray(parsed.items)) return null;
+    if (Date.now() - Number(parsed.cachedAt || 0) > USERS_DIR_CACHE_TTL_MS) return null;
+    return parsed.items;
+  } catch {
+    return null;
+  }
+}
+
+function writeDirectoryCache(items) {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(
+      USERS_DIR_CACHE_KEY,
+      JSON.stringify({ cachedAt: Date.now(), items })
+    );
+  } catch {
+    // Abaikan bila storage penuh / tidak tersedia
+  }
+}
+
+function clearDirectoryCache() {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.removeItem(USERS_DIR_CACHE_KEY);
+  } catch {
+    // Abaikan
+  }
+}
 
 export function invalidateUsersCache() {
   cachedAllUsers = null;
   cachedAllUsersAt = 0;
   cachedActiveUsers = null;
   cachedActiveUsersAt = 0;
+  clearDirectoryCache();
 }
 
 function filterActiveUsersFromList(list) {
-  return (list || [])
-    .filter((u) => !u.isInvite && u.active !== false && u.active !== 'false' && !isGuestUser(u))
-    .sort((a, b) =>
-      String(a.displayName || a.username || '').localeCompare(
-        String(b.displayName || b.username || ''),
-        'id'
-      )
-    );
+  return normalizeDirectoryItems(list);
+}
+
+export async function rebuildUsersDirectory() {
+  if (isFirebaseConfigured && db) {
+    const snap = await getDocs(collection(db, 'users'));
+    const rawList = snap.docs.map((d) => ({ uid: d.id, ...d.data() }));
+    const items = normalizeDirectoryItems(rawList);
+    await setDoc(doc(db, 'app_settings', USERS_DIRECTORY_DOC_ID), {
+      version: 1,
+      count: items.length,
+      items,
+      updatedAt: new Date().toISOString(),
+      serverUpdatedAt: serverTimestamp()
+    });
+    cachedActiveUsers = items;
+    cachedActiveUsersAt = Date.now();
+    writeDirectoryCache(items);
+    return { count: items.length, items };
+  }
+
+  const localItems = normalizeDirectoryItems(readLocalUsers().map(sanitizeUserForSession));
+  cachedActiveUsers = localItems;
+  cachedActiveUsersAt = Date.now();
+  writeDirectoryCache(localItems);
+  return { count: localItems.length, items: localItems };
 }
 
 export async function listActiveUsers({ forceRefresh = false } = {}) {
   const now = Date.now();
   if (!forceRefresh) {
-    if (cachedActiveUsers && now - cachedActiveUsersAt < USERS_CACHE_TTL_MS) {
+    if (cachedActiveUsers && now - cachedActiveUsersAt < USERS_DIR_CACHE_TTL_MS) {
       return cachedActiveUsers;
     }
     if (cachedAllUsers && now - cachedAllUsersAt < USERS_CACHE_TTL_MS) {
@@ -582,37 +714,41 @@ export async function listActiveUsers({ forceRefresh = false } = {}) {
       cachedActiveUsersAt = now;
       return cachedActiveUsers;
     }
+    const stored = readDirectoryCache();
+    if (stored) {
+      cachedActiveUsers = stored;
+      cachedActiveUsersAt = now;
+      return stored;
+    }
   }
   if (isFirebaseConfigured && db) {
+    // 1 read: gunakan dokumen ringkasan direktori pegawai bila tersedia
+    try {
+      const dirSnap = await getDoc(doc(db, 'app_settings', USERS_DIRECTORY_DOC_ID));
+      if (dirSnap.exists() && Array.isArray(dirSnap.data()?.items)) {
+        const items = normalizeDirectoryItems(dirSnap.data().items);
+        cachedActiveUsers = items;
+        cachedActiveUsersAt = now;
+        writeDirectoryCache(items);
+        return items;
+      }
+    } catch {
+      // Lanjutkan ke fallback koleksi users bila pembacaan direktori gagal
+    }
+
+    // Fallback aman bila dokumen app_settings/users_directory belum dibangun Admin
     const snap = await getDocs(collection(db, 'users'));
-    const list = snap.docs
-      .map((d) => {
-        const data = d.data();
-        const roles = normalizeUserRoles(data);
-        return { uid: d.id, ...data, roles, role: roles[0] };
-      })
-      .filter((u) => u.active !== false && u.active !== 'false' && !isGuestUser(u))
-      .sort((a, b) =>
-        String(a.displayName || a.username || '').localeCompare(
-          String(b.displayName || b.username || ''),
-          'id'
-        )
-      );
+    const list = normalizeDirectoryItems(
+      snap.docs.map((d) => ({ uid: d.id, ...d.data() }))
+    );
     cachedActiveUsers = list;
     cachedActiveUsersAt = now;
     return list;
   }
-  const localList = readLocalUsers()
-    .filter((u) => u.active !== false && !isGuestUser(u))
-    .map(sanitizeUserForSession)
-    .sort((a, b) =>
-      String(a.displayName || a.username || '').localeCompare(
-        String(b.displayName || b.username || ''),
-        'id'
-      )
-    );
+  const localList = normalizeDirectoryItems(readLocalUsers().map(sanitizeUserForSession));
   cachedActiveUsers = localList;
   cachedActiveUsersAt = now;
+  writeDirectoryCache(localList);
   return localList;
 }
 
@@ -671,7 +807,7 @@ export async function listUsers({ forceRefresh = false } = {}) {
   return localCombined;
 }
 
-export async function saveUserProfile(userPayload) {
+export async function saveUserProfile(userPayload, { skipDirectorySync = false } = {}) {
   const cleanEmail = String(userPayload.email || '').trim().toLowerCase();
   const cleanNip = String(userPayload.nip || '').trim();
   const cleanBirthDate = String(userPayload.birthDate || '').trim();
@@ -680,6 +816,9 @@ export async function saveUserProfile(userPayload) {
     String(userPayload.username || '').trim().toLowerCase() ||
     (cleanEmail ? cleanEmail.split('@')[0] : '');
   const roles = normalizeUserRoles({ roles: userPayload.roles, role: userPayload.role });
+  const managedRoles = roles.includes('manajemen')
+    ? normalizeManagedRoles({ managedRoles: userPayload.managedRoles })
+    : [];
 
   if (!cleanUsername && !cleanEmail) throw new Error('Email atau Username wajib diisi.');
   if (!userPayload.displayName?.trim()) throw new Error('Nama lengkap wajib diisi.');
@@ -728,6 +867,8 @@ export async function saveUserProfile(userPayload) {
       ...(userPayload.whatsapp !== undefined ? { whatsapp: cleanWhatsapp } : {}),
       role: roles[0],
       roles,
+      managedRoles,
+      ...(userPayload.isShiftWorker !== undefined ? { isShiftWorker: userPayload.isShiftWorker !== false } : {}),
       units: Array.isArray(userPayload.units) ? userPayload.units : [],
       active: userPayload.active !== false,
       updatedAt: serverTimestamp()
@@ -749,6 +890,9 @@ export async function saveUserProfile(userPayload) {
         }
       }
       invalidateUsersCache();
+      if (!skipDirectorySync) {
+        rebuildUsersDirectory().catch(() => {});
+      }
       return { uid: userPayload.uid, ...data };
     }
 
@@ -784,6 +928,8 @@ export async function saveUserProfile(userPayload) {
       ...(userPayload.whatsapp !== undefined ? { whatsapp: cleanWhatsapp } : {}),
       role: roles[0],
       roles,
+      managedRoles,
+      ...(userPayload.isShiftWorker !== undefined ? { isShiftWorker: userPayload.isShiftWorker !== false } : {}),
       units: Array.isArray(userPayload.units) ? userPayload.units : [],
       active: userPayload.active !== false,
       ...(userPayload.password ? { password: userPayload.password } : {}),
@@ -808,6 +954,8 @@ export async function saveUserProfile(userPayload) {
     whatsapp: cleanWhatsapp,
     role: roles[0],
     roles,
+    managedRoles,
+    isShiftWorker: userPayload.isShiftWorker !== false,
     units: Array.isArray(userPayload.units) ? userPayload.units : [],
     active: userPayload.active !== false,
     updatedAt: new Date().toISOString()
@@ -842,6 +990,7 @@ export async function deleteUserProfile(targetUser, currentUser) {
       }
     }
     invalidateUsersCache();
+    rebuildUsersDirectory().catch(() => {});
     return;
   }
 

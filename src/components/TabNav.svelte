@@ -2,6 +2,7 @@
   import { isDevEnvironment, isFirebaseConfigured } from '../firebase.js';
   import { DEFAULT_INSTITUTION_PROFILE } from '../services/adminService.js';
   import { normalizeUserRoles } from '../services/authService.js';
+  import { getInitials, getProfileCompleteness } from '../services/profileService.js';
   import { getVisibleTabs } from '../lib/router.svelte.js';
   import {
     appState,
@@ -15,13 +16,19 @@
   let brandCompanyName = $derived(instProfile.institutionName || '');
   let brandLogoUrl = $derived(instProfile.logoUrl || '');
   let userRoles = $derived(normalizeUserRoles(appState.currentUser));
-  let tabs = $derived(getVisibleTabs(appState.currentUser, appState.pendingGuestCount));
+  let tabs = $derived(
+    getVisibleTabs(appState.currentUser, appState.pendingGuestCount, appState.institutionProfile)
+  );
   let highlightedNavTab = $derived(
     appState.activeTab === 'form' ||
       appState.activeTab === 'preview' ||
       appState.activeTab === 'report'
       ? 'history'
       : appState.activeTab
+  );
+  let profileComp = $derived(getProfileCompleteness(appState.currentUser));
+  let userInitials = $derived(
+    getInitials(appState.currentUser?.displayName || appState.currentUser?.username)
   );
 
   function onRoleChange(event) {
@@ -82,6 +89,40 @@
         {/if}
         <button
           type="button"
+          id="btn-open-profile"
+          onclick={() => navigate('profile')}
+          aria-label="Buka Profil Saya"
+          class="relative inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors shrink-0 touch-manipulation {appState.activeTab === 'profile'
+            ? 'bg-white text-teal-900 shadow-sm'
+            : 'bg-white/15 hover:bg-white/25 text-white'}"
+        >
+          {#if appState.currentUser?.photoUrl}
+            <img
+              src={appState.currentUser.photoUrl}
+              alt="Pass Foto"
+              class="w-6 h-6 rounded-full object-cover object-top border border-teal-200/60 shrink-0"
+            />
+          {:else}
+            <span
+              class="w-6 h-6 rounded-full text-[10px] font-bold inline-flex items-center justify-center shrink-0 {appState.activeTab === 'profile'
+                ? 'bg-teal-800 text-white'
+                : 'bg-teal-900 text-white border border-white/25'}"
+            >
+              {userInitials}
+            </span>
+          {/if}
+          <span class="hidden sm:inline {appState.activeTab === 'profile' ? 'text-teal-900' : 'text-white'}">
+            Profil
+          </span>
+          {#if !profileComp.isComplete}
+            <span
+              title="Profil belum lengkap ({profileComp.completedCount}/{profileComp.totalCount})"
+              class="w-2 h-2 rounded-full bg-amber-400 shrink-0"
+            ></span>
+          {/if}
+        </button>
+        <button
+          type="button"
           id="btn-logout"
           onclick={handleLogout}
           class="rounded-lg bg-white/15 hover:bg-white/25 px-3 py-1.5 text-xs font-semibold transition-colors shrink-0 touch-manipulation"
@@ -108,6 +149,13 @@
               class="ml-1 inline-flex items-center justify-center rounded-full bg-amber-500 text-white text-[10px] font-bold px-1.5 py-0.2 min-w-[18px]"
             >
               {appState.pendingGuestCount}
+            </span>
+          {:else if tab.id === 'chat' && appState.chatUnreadCount > 0}
+            <span
+              id="nav-chat-unread-badge"
+              class="ml-1 inline-flex items-center justify-center rounded-full bg-rose-500 text-white text-[10px] font-bold px-1.5 py-0.2 min-w-[18px]"
+            >
+              {appState.chatUnreadCount > 99 ? '99+' : appState.chatUnreadCount}
             </span>
           {/if}
         </button>

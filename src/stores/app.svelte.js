@@ -25,10 +25,12 @@ import {
   subscribeAuth
 } from '../services/authService.js';
 import { getInstallations } from '../services/installationService.js';
+import { subscribeTotalUnread } from '../services/chatService.js';
 import { getUnitConfigs } from '../services/reportService.js';
 import { ROSTER_ROLES, getRoles } from '../services/roleService.js';
 import {
   getRosterByDate,
+  getUserAttendanceConfirmationDoc,
   getUserScheduledShifts,
   getUserShiftConfirmation,
   saveRosterAttendanceConfirmation
@@ -68,6 +70,7 @@ export const appState = $state({
   locationConfig: null,
   holidays: [],
   pendingGuestCount: 0,
+  chatUnreadCount: 0,
   shiftSchedules: DEFAULT_SHIFT_SCHEDULES,
   activeTab: 'shift_ops',
   historySubTab: 'shift_recap',
@@ -180,8 +183,14 @@ export function navigate(tabId, options = {}, { pushHash = true } = {}) {
     appState.adminShiftRoleId = options.roleId;
   }
 
-  if (appState.currentUser && !isTabAllowed(targetTab, appState.currentUser)) {
-    targetTab = getDefaultTabForUser(appState.currentUser);
+  if (
+    appState.currentUser &&
+    !isTabAllowed(targetTab, appState.currentUser, appState.institutionProfile)
+  ) {
+    targetTab = getDefaultTabForUser(appState.currentUser, appState.institutionProfile);
+    if (targetTab === 'history') {
+      appState.historySubTab = 'shift_recap';
+    }
   }
 
   appState.activeTab = targetTab;
@@ -206,8 +215,11 @@ export function switchActiveRole(nextRole) {
   } else {
     appState.draftReport = null;
   }
-  if (!isTabAllowed(appState.activeTab, appState.currentUser)) {
-    appState.activeTab = getDefaultTabForUser(appState.currentUser);
+  if (!isTabAllowed(appState.activeTab, appState.currentUser, appState.institutionProfile)) {
+    appState.activeTab = getDefaultTabForUser(appState.currentUser, appState.institutionProfile);
+    if (appState.activeTab === 'history') {
+      appState.historySubTab = 'shift_recap';
+    }
     syncWindowHash(appState.activeTab, getSubTabForHash(appState.activeTab));
   }
   showToast(`Role aktif diganti ke ${nextRole.toUpperCase()}.`, 'success');
@@ -219,8 +231,15 @@ export async function handleLogout() {
   await logout();
   appState.currentUser = null;
   appState.draftReport = null;
+  appState.chatUnreadCount = 0;
+  if (typeof unsubChatUnread === 'function') {
+    unsubChatUnread();
+    unsubChatUnread = null;
+  }
   showToast('Anda telah keluar dari sistem.', 'success');
 }
+
+let unsubChatUnread = null;
 
 export function createViewCallbacks() {
   return {
@@ -268,6 +287,21 @@ export function createViewCallbacks() {
         saveActiveRole(appState.currentUser.uid, newRoles[0]);
       }
       bumpViewRevision();
+    },
+    onProfileUpdated: (patch) => {
+      if (!appState.currentUser || !patch) return;
+      const merged = { ...appState.currentUser, ...patch };
+      appState.currentUser = merged;
+      appState.users = appState.users.map((u) =>
+        u.uid === merged.uid
+          ? {
+              ...u,
+              displayName: merged.displayName || u.displayName,
+              username: merged.username || u.username,
+              photoUrl: merged.photoUrl !== undefined ? merged.photoUrl : u.photoUrl
+            }
+          : u
+      );
     },
     onAnnouncementUpdated: (ann) => {
       appState.announcement = ann;
@@ -347,7 +381,9 @@ export async function checkAndPromptTodayAttendance(user) {
 
       for (const shiftCode of allScheduled) {
         if (!appState.currentUser || appState.currentUser.uid !== user.uid) break;
-        const existingConf = getUserShiftConfirmation(rosterDoc, shiftCode, user.uid);
+        const existingConf =
+          (await getUserAttendanceConfirmationDoc(todayISO, roleId, shiftCode, user.uid)) ||
+          getUserShiftConfirmation(rosterDoc, shiftCode, user.uid);
         if (existingConf && (existingConf.status === 'confirmed' || existingConf.status === 'declined')) {
           continue;
         }
@@ -378,7 +414,8 @@ export async function checkAndPromptTodayAttendance(user) {
                 roleId,
                 shiftCode,
                 status: result.action,
-                reason: result.reason || ''
+                reason: result.reason || '',
+                rosterDoc
               },
               user
             );
@@ -423,11 +460,20 @@ export async function checkAndPromptTodayAttendance(user) {
 
 export async function initAuthenticatedApp(user) {
   appState.currentUser = user;
+  if (typeof unsubChatUnread === 'function') {
+    unsubChatUnread();
+    unsubChatUnread = null;
+  }
+  appState.chatUnreadCount = 0;
 
   if (isGuestUser(user)) {
     appState.loadingConfig = false;
     return;
   }
+
+  unsubChatUnread = subscribeTotalUnread(user.uid, (count) => {
+    appState.chatUnreadCount = Number(count || 0);
+  });
 
   appState.loadingConfig = true;
   try {
@@ -497,12 +543,16 @@ export async function initAuthenticatedApp(user) {
 
   // Hormati hash route bila diizinkan untuk role user; jika tidak, pakai default tab
   const parsedHash = typeof window !== 'undefined' ? parseHashRoute(window.location.hash) : null;
-  if (parsedHash && isTabAllowed(parsedHash.tab, user)) {
+  if (parsedHash && isTabAllowed(parsedHash.tab, user, appState.institutionProfile)) {
     navigate(parsedHash.tab, parsedHash.subTab ? { subTab: parsedHash.subTab } : {}, { pushHash: true });
   } else {
-    const defaultTab = getDefaultTabForUser(user);
+    const defaultTab = getDefaultTabForUser(user, appState.institutionProfile);
     appState.historySubTab = 'shift_recap';
-    navigate(defaultTab, {}, { pushHash: true });
+    navigate(
+      defaultTab,
+      defaultTab === 'history' ? { subTab: 'shift_recap' } : {},
+      { pushHash: true }
+    );
   }
 
   appState.loadingConfig = false;
@@ -531,7 +581,7 @@ export function startAppLifecycle() {
     if (!appState.currentUser || isGuestUser(appState.currentUser) || appState.loadingConfig) return;
     const parsed = parseHashRoute(window.location.hash);
     if (!parsed) return;
-    if (isTabAllowed(parsed.tab, appState.currentUser)) {
+    if (isTabAllowed(parsed.tab, appState.currentUser, appState.institutionProfile)) {
       navigate(parsed.tab, parsed.subTab ? { subTab: parsed.subTab } : {}, { pushHash: false });
     }
   };

@@ -80,6 +80,7 @@
 
   let SwapInboxSectionComp = $state(null);
   let SwapRequestDialogComp = $state(null);
+  let LeaveSectionComp = $state(null);
   let swapModalOpen = $state(false);
   let swapInitialSlot = $state(null);
   let swapRefreshTrigger = $state(0);
@@ -89,6 +90,11 @@
     if (subTab === 'swap' && !SwapInboxSectionComp) {
       import('./SwapInboxSection.svelte').then((mod) => {
         SwapInboxSectionComp = mod.default;
+      });
+    }
+    if (subTab === 'leave' && !LeaveSectionComp) {
+      import('./LeaveSection.svelte').then((mod) => {
+        LeaveSectionComp = mod.default;
       });
     }
   });
@@ -510,10 +516,34 @@
           </span>
         {/if}
       </button>
+      <button
+        type="button"
+        onclick={() => (subTab = 'leave')}
+        class="whitespace-nowrap shrink-0 touch-manipulation rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors inline-flex items-center gap-1.5 {subTab === 'leave'
+          ? 'bg-teal-700 text-white shadow-sm'
+          : 'bg-slate-100 text-slate-700 hover:bg-slate-200'}"
+      >
+        <span>Cuti</span>
+      </button>
     </div>
   </div>
 
-  {#if subTab === 'swap'}
+  {#if subTab === 'leave'}
+    {#if LeaveSectionComp}
+      <LeaveSectionComp
+        {currentUser}
+        roleId={activeRoleId}
+        users={appState.users || []}
+        units={appState.units || []}
+        holidays={appState.holidays || []}
+        personalOnly={true}
+        onLeaveUpdated={() => loadMyRoster()}
+        {callbacks}
+      />
+    {:else}
+      <div class="card p-6 text-center text-sm text-slate-500">Memuat modul Pengajuan Cuti...</div>
+    {/if}
+  {:else if subTab === 'swap'}
     {#if SwapInboxSectionComp}
       <SwapInboxSectionComp
         {currentUser}

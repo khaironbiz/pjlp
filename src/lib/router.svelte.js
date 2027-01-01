@@ -1,6 +1,8 @@
+import { isUserPjlpCoordinator } from '../services/adminService.js';
 import {
   canAccessAdminPanel,
   canAccessSupervisorReport,
+  canManageRole,
   canViewReportRecap,
   userHasAnyRole
 } from '../services/authService.js';
@@ -11,6 +13,7 @@ const KNOWN_TABS = new Set([
   'admin_users',
   'admin_data',
   'admin',
+  'supervisor_duty',
   'shift_ops',
   'history',
   'report',
@@ -19,7 +22,9 @@ const KNOWN_TABS = new Set([
   'cleaner_form',
   'cleaner_history',
   'asper_report',
-  'roster'
+  'roster',
+  'chat',
+  'profile'
 ]);
 
 export function resolveAdminTarget(subTab) {
@@ -51,12 +56,38 @@ function isActiveFieldRole(user, roleId) {
   return userHasAnyRole(user, [roleId]);
 }
 
-export function isTabAllowed(tabId, user) {
+export function canAccessSupervisorDuty(user) {
+  if (!user || user.active === false) return false;
+  return isActiveFieldRole(user, 'supervisor');
+}
+
+export function canAccessShiftOps(user, institutionProfile = null) {
+  if (!user || user.active === false) return false;
+  if (userHasAnyRole(user, ['admin', 'supervisor', 'karu'])) return true;
+  if (userHasAnyRole(user, ['manajemen'])) {
+    return (
+      isUserPjlpCoordinator(user, institutionProfile) ||
+      canManageRole(user, 'supervisor')
+    );
+  }
+  return canViewReportRecap(user);
+}
+
+export function isTabAllowed(tabId, user, institutionProfile = null) {
   if (!user) return false;
+  if (tabId === 'profile' || tabId === 'chat') {
+    return user.active !== false;
+  }
   if (tabId === 'form' || tabId === 'preview') {
     return canAccessSupervisorReport(user);
   }
-  if (tabId === 'history' || tabId === 'report' || tabId === 'shift_ops') {
+  if (tabId === 'supervisor_duty') {
+    return canAccessSupervisorDuty(user);
+  }
+  if (tabId === 'shift_ops') {
+    return canAccessShiftOps(user, institutionProfile);
+  }
+  if (tabId === 'history' || tabId === 'report') {
     return canViewReportRecap(user);
   }
   if (tabId === 'asper_report') {
@@ -77,19 +108,28 @@ export function isTabAllowed(tabId, user) {
   return tabId === 'roster';
 }
 
-export function getDefaultTabForUser(user) {
+export function getDefaultTabForUser(user, institutionProfile = null) {
   if (canAccessAdminPanel(user)) return 'admin_dashboard';
-  if (canViewReportRecap(user)) return 'shift_ops';
+  if (user && String(user.role || '').toLowerCase() === 'manajemen' && canViewReportRecap(user)) {
+    return 'history';
+  }
+  if (canAccessShiftOps(user, institutionProfile)) return 'shift_ops';
+  if (canViewReportRecap(user)) return 'history';
   return 'roster';
 }
 
-export function getVisibleTabs(user, pendingGuestCount = 0) {
+export function getVisibleTabs(user, pendingGuestCount = 0, institutionProfile = null) {
   const tabs = [];
   if (canAccessAdminPanel(user)) {
     tabs.push({ id: 'admin_dashboard', label: 'Dashboard' });
   }
-  if (canViewReportRecap(user)) {
+  if (canAccessSupervisorDuty(user)) {
+    tabs.push({ id: 'supervisor_duty', label: 'supervisor_duty' });
+  }
+  if (canAccessShiftOps(user, institutionProfile)) {
     tabs.push({ id: 'shift_ops', label: 'Operasional Shift' });
+  }
+  if (canViewReportRecap(user)) {
     tabs.push({ id: 'history', label: 'Laporan' });
   }
   if (isActiveFieldRole(user, 'cleaner')) {
@@ -102,6 +142,10 @@ export function getVisibleTabs(user, pendingGuestCount = 0) {
   tabs.push({
     id: 'roster',
     label: canViewReportRecap(user) ? 'Roster Jaga' : 'My Roster'
+  });
+  tabs.push({
+    id: 'chat',
+    label: 'Chat'
   });
   if (canAccessAdminPanel(user)) {
     tabs.push({ id: 'admin_rooms', label: 'Master Ruangan' });

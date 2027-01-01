@@ -10,7 +10,9 @@
     getAvailableRoleIds,
     isGuestUser,
     listUsers,
+    normalizeManagedRoles,
     normalizeUserRoles,
+    rebuildUsersDirectory,
     saveUserProfile,
     sendUserPasswordReset
   } from '../../services/authService.js';
@@ -33,10 +35,12 @@
   let loadError = $state('');
   let usersList = $state([]);
 
-  // Filter state
+  // Filter & paginasi state
   let search = $state('');
   let filterRole = $state('ALL');
   let filterStatus = $state('ALL');
+  let currentPage = $state(1);
+  let pageSize = $state(25);
 
   // Form state
   let editingUser = $state(null);
@@ -48,7 +52,9 @@
   let birthDate = $state('');
   let whatsapp = $state('');
   let selectedRoles = $state(['supervisor']);
+  let selectedManagedRoles = $state([]);
   let selectedUnits = $state(['igd']);
+  let isShiftWorker = $state(true);
   let active = $state(true);
   let password = $state('');
   let savingUser = $state(false);
@@ -62,9 +68,35 @@
 
   // Busy doc view uid
   let viewingDocsUid = $state('');
+  let syncingDirectory = $state(false);
+
+  async function handleSyncDirectory() {
+    syncingDirectory = true;
+    try {
+      const res = await rebuildUsersDirectory();
+      await callbacks.onRefreshUsers?.();
+      callbacks.onToast(
+        `Direktori pegawai disinkronkan (${res?.count ?? 0} pegawai aktif).`,
+        'success'
+      );
+    } catch (err) {
+      callbacks.onToast(err?.message || 'Gagal menyinkronkan direktori pegawai.', 'error');
+    } finally {
+      syncingDirectory = false;
+    }
+  }
 
   let selectableRoles = $derived(
     roleConfigs.filter((r) => r.active !== false || selectedRoles.includes(r.roleId))
+  );
+
+  let isManajemenSelected = $derived(selectedRoles.includes('manajemen'));
+  let manageableRoleOptions = $derived(
+    roleConfigs.filter(
+      (r) =>
+        !['admin', 'manajemen', 'guest'].includes(r.roleId) &&
+        (r.active !== false || selectedManagedRoles.includes(r.roleId))
+    )
   );
 
   let filteredUsers = $derived.by(() => {
@@ -84,6 +116,20 @@
       return true;
     });
   });
+
+  // Reset ke halaman 1 saat pencarian/filter berubah
+  $effect(() => {
+    void search;
+    void filterRole;
+    void filterStatus;
+    void pageSize;
+    currentPage = 1;
+  });
+
+  let totalPages = $derived(Math.max(1, Math.ceil(filteredUsers.length / pageSize)));
+  let safePage = $derived(Math.min(Math.max(1, currentPage), totalPages));
+  let pageStartIdx = $derived((safePage - 1) * pageSize);
+  let pagedUsers = $derived(filteredUsers.slice(pageStartIdx, pageStartIdx + pageSize));
 
   function parseCsvLine(line) {
     const result = [];
@@ -119,7 +165,9 @@
     birthDate = '';
     whatsapp = '';
     selectedRoles = ['supervisor'];
+    selectedManagedRoles = [];
     selectedUnits = ['igd'];
+    isShiftWorker = true;
     active = true;
     password = '';
   }
@@ -134,7 +182,9 @@
     birthDate = u.birthDate || '';
     whatsapp = u.whatsapp || '';
     selectedRoles = normalizeUserRoles(u);
+    selectedManagedRoles = normalizeManagedRoles(u);
     selectedUnits = Array.isArray(u.units) ? [...u.units] : [];
+    isShiftWorker = u.isShiftWorker !== false;
     active = u.active !== false;
     password = '';
   }
@@ -149,8 +199,19 @@
   function toggleRole(roleId) {
     if (selectedRoles.includes(roleId)) {
       selectedRoles = selectedRoles.filter((r) => r !== roleId);
+      if (roleId === 'manajemen') {
+        selectedManagedRoles = [];
+      }
     } else {
       selectedRoles = [...selectedRoles, roleId];
+    }
+  }
+
+  function toggleManagedRole(roleId) {
+    if (selectedManagedRoles.includes(roleId)) {
+      selectedManagedRoles = selectedManagedRoles.filter((r) => r !== roleId);
+    } else {
+      selectedManagedRoles = [...selectedManagedRoles, roleId];
     }
   }
 
@@ -198,7 +259,9 @@
         whatsapp,
         role: selectedRoles[0],
         roles: [...selectedRoles],
+        managedRoles: isManajemenSelected ? [...selectedManagedRoles] : [],
         units: [...selectedUnits],
+        isShiftWorker,
         active,
         password: !isFirebaseConfigured ? password : ''
       });
@@ -206,13 +269,14 @@
         {
           action: editingUser ? 'EDIT_USER' : 'ADD_USER',
           target: email || displayName,
-          detail: `Roles: ${selectedRoles.join(', ')}`
+          detail: `Roles: ${selectedRoles.join(', ')}${isManajemenSelected ? ` | Kelola: ${selectedManagedRoles.join(', ') || '-'}` : ''}`
         },
         currentUser
       );
       const editedSelf = editingUser?.uid === currentUser?.uid;
       const savedRoles = [...selectedRoles];
       resetForm();
+      await rebuildUsersDirectory().catch(() => {});
       await loadUsersList();
       await callbacks.onRefreshUsers?.();
       if (editedSelf) {
@@ -328,6 +392,7 @@
         currentUser
       );
       if (editingUser?.uid === target.uid) resetForm();
+      await rebuildUsersDirectory().catch(() => {});
       await loadUsersList();
       await callbacks.onRefreshUsers?.();
       callbacks.onToast(`Pengguna "${label}" berhasil dihapus.`, 'success');
@@ -343,9 +408,10 @@
 
   function handleDownloadCsvTemplate() {
     const tpl =
-      '\uFEFFemail,username,displayName,nip,roles,units\r\n' +
-      'budi.spv@gmail.com,budi.spv,Ns. Budi Santoso,199001012015011001,supervisor,igd;icu\r\n' +
-      'siti.karu@gmail.com,siti.karu,Ns. Siti Rahmawati,198705122012012002,karu;supervisor,igd\r\n';
+      '\uFEFFemail,username,displayName,nip,roles,units,managedRoles\r\n' +
+      'budi.spv@gmail.com,budi.spv,Ns. Budi Santoso,199001012015011001,supervisor,igd;icu,\r\n' +
+      'siti.karu@gmail.com,siti.karu,Ns. Siti Rahmawati,198705122012012002,karu;supervisor,igd,\r\n' +
+      'khairon.mgt@gmail.com,khairon.mgt,Khairon,198801012014011003,manajemen,,asper;pramu_saji\r\n';
     const blob = new Blob([tpl], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -380,11 +446,15 @@
     const validRoleIds = new Set(getAvailableRoleIds(true));
     for (let i = 1; i < lines.length; i += 1) {
       const cols = parseCsvLine(lines[i]);
-      const [em, un, dn, np, rolesRaw, unitsRaw] = cols;
+      const [em, un, dn, np, rolesRaw, unitsRaw, managedRolesRaw] = cols;
       const roles = (rolesRaw || 'supervisor')
         .split(/[;|]/)
         .map((s) => s.trim().toLowerCase())
         .filter((r) => validRoleIds.has(r));
+      const managedRoles = (managedRolesRaw || '')
+        .split(/[;|]/)
+        .map((s) => s.trim().toLowerCase())
+        .filter((r) => validRoleIds.has(r) && !['admin', 'manajemen', 'guest'].includes(r));
       const assignedUnits = (unitsRaw || '')
         .split(/[;|]/)
         .map((s) => s.trim().toLowerCase())
@@ -398,10 +468,11 @@
           nip: np,
           role: roles[0] || 'supervisor',
           roles: roles.length ? roles : ['supervisor'],
+          managedRoles: roles.includes('manajemen') ? managedRoles : [],
           units: assignedUnits,
           active: true,
           password: !isFirebaseConfigured ? 'petugas123' : ''
-        });
+        }, { skipDirectorySync: true });
         successCount += 1;
       } catch (err) {
         errors.push(`Baris ${i + 1} (${em || un || '-'}): ${err?.message}`);
@@ -417,6 +488,7 @@
         },
         currentUser
       );
+      await rebuildUsersDirectory().catch(() => {});
       await loadUsersList();
       await callbacks.onRefreshUsers?.();
     }
@@ -562,6 +634,53 @@
             </div>
           </div>
 
+          {#if isManajemenSelected}
+            <div class="rounded-lg border border-teal-200 bg-teal-50/50 p-3 space-y-2">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="text-xs font-bold text-teal-900">
+                  Role yang Dikelola (Manajemen)
+                </span>
+                <div class="flex gap-2 text-[11px]">
+                  <button
+                    type="button"
+                    onclick={() => (selectedManagedRoles = manageableRoleOptions.map((r) => r.roleId))}
+                    class="text-teal-700 font-semibold hover:underline touch-manipulation"
+                  >
+                    Pilih Semua
+                  </button>
+                  <button
+                    type="button"
+                    onclick={() => (selectedManagedRoles = [])}
+                    class="text-slate-500 hover:underline touch-manipulation"
+                  >
+                    Kosongkan
+                  </button>
+                </div>
+              </div>
+              <p class="text-[11px] text-teal-800">
+                Pengguna Manajemen hanya dapat mengelola roster, penempatan, dan verifikasi laporan untuk role yang dicentang di bawah ini.
+              </p>
+              <div class="grid grid-cols-2 gap-2 text-xs">
+                {#each manageableRoleOptions as r (r.roleId)}
+                  <label class="flex items-center gap-2 cursor-pointer font-medium text-slate-700 py-1 touch-manipulation" title={r.name || r.roleId}>
+                    <input
+                      type="checkbox"
+                      class="rounded text-teal-600 w-5 h-5 shrink-0"
+                      checked={selectedManagedRoles.includes(r.roleId)}
+                      onchange={() => toggleManagedRole(r.roleId)}
+                    />
+                    <span class="truncate">{r.name || r.roleId.toUpperCase()}</span>
+                  </label>
+                {/each}
+              </div>
+              {#if selectedManagedRoles.length === 0}
+                <p class="text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-1">
+                  Belum ada role yang dipilih. Akun Manajemen ini belum bisa mengelola role mana pun sampai Admin mencentang minimal satu role.
+                </p>
+              {/if}
+            </div>
+          {/if}
+
           {#if !isFirebaseConfigured}
             <div>
               <label class="label-field" for="usr-password">
@@ -616,6 +735,45 @@
             </div>
           </div>
 
+          <div class="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 space-y-1.5">
+            <div class="text-xs font-semibold text-slate-700">Kategori Kerja (Aturan Hitung Cuti)</div>
+            <div class="grid grid-cols-2 gap-2">
+              <label
+                class="flex items-center gap-2 rounded-lg border px-2.5 py-2 text-xs font-medium cursor-pointer touch-manipulation {isShiftWorker
+                  ? 'border-teal-400 bg-teal-50 text-teal-800'
+                  : 'border-slate-200 bg-white text-slate-600'}"
+              >
+                <input
+                  type="radio"
+                  name="user-work-cat"
+                  class="text-teal-600"
+                  checked={isShiftWorker === true}
+                  onchange={() => (isShiftWorker = true)}
+                />
+                <span>Shift</span>
+              </label>
+              <label
+                class="flex items-center gap-2 rounded-lg border px-2.5 py-2 text-xs font-medium cursor-pointer touch-manipulation {!isShiftWorker
+                  ? 'border-sky-400 bg-sky-50 text-sky-800'
+                  : 'border-slate-200 bg-white text-slate-600'}"
+              >
+                <input
+                  type="radio"
+                  name="user-work-cat"
+                  class="text-sky-600"
+                  checked={isShiftWorker === false}
+                  onchange={() => (isShiftWorker = false)}
+                />
+                <span>Non-Shift</span>
+              </label>
+            </div>
+            <p class="text-[11px] text-slate-500">
+              {isShiftWorker
+                ? 'Pegawai Shift: cuti dihitung hari kalender (termasuk Sabtu/Minggu/tanggal merah).'
+                : 'Pegawai Non-Shift: Sabtu, Minggu & tanggal merah tidak dihitung dalam durasi cuti.'}
+            </p>
+          </div>
+
           <label class="flex items-center gap-2 text-xs font-medium text-slate-700 py-1 touch-manipulation">
             <input type="checkbox" class="rounded text-teal-600 w-4 h-4" bind:checked={active} />
             <span>Akun Aktif</span>
@@ -644,7 +802,7 @@
           </button>
         </div>
         <p class="text-[11px] text-slate-500">
-          Format kolom: <code>email,username,displayName,nip,roles,units</code> (pisahkan multi-role/unit dengan <code>;</code>, mis. <code>supervisor;karu</code>).
+          Format kolom: <code>email,username,displayName,nip,roles,units,managedRoles</code> (opsional; pisahkan multi-role/unit dengan <code>;</code>, mis. <code>asper;pramu_saji</code>).
         </p>
         <input
           type="file"
@@ -706,13 +864,24 @@
           <h3 class="text-sm font-bold text-slate-800">Daftar Pengguna</h3>
           <span class="badge-slate">{filteredUsers.length} / {usersList.length}</span>
         </div>
-        <button
-          type="button"
-          onclick={handleExportUsersCsv}
-          class="btn-secondary touch-manipulation text-xs px-3 py-2 sm:py-1"
-        >
-          Unduh CSV
-        </button>
+        <div class="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={syncingDirectory}
+            onclick={handleSyncDirectory}
+            class="btn-secondary touch-manipulation text-xs px-3 py-2 sm:py-1"
+            title="Perbarui dokumen ringkasan direktori pegawai (app_settings/users_directory)"
+          >
+            {syncingDirectory ? 'Menyinkronkan...' : 'Sinkron Direktori'}
+          </button>
+          <button
+            type="button"
+            onclick={handleExportUsersCsv}
+            class="btn-secondary touch-manipulation text-xs px-3 py-2 sm:py-1"
+          >
+            Unduh CSV
+          </button>
+        </div>
       </div>
 
       <div class="grid grid-cols-1 sm:grid-cols-12 gap-2">
@@ -743,7 +912,7 @@
             Tidak ada pengguna yang cocok dengan pencarian/filter.
           </div>
         {:else}
-          {#each filteredUsers as u (u.uid || u.email)}
+          {#each pagedUsers as u (u.uid || u.email)}
             <div class="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div class="min-w-0">
                 <div class="text-sm font-semibold text-slate-800 flex flex-wrap items-center gap-1.5">
@@ -752,6 +921,17 @@
                   {#each normalizeUserRoles(u) as r (r)}
                     <span class="badge-slate uppercase">{r}</span>
                   {/each}
+                  {#if normalizeUserRoles(u).includes('manajemen')}
+                    {#if normalizeManagedRoles(u).length > 0}
+                      <span class="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-teal-50 text-teal-800 border border-teal-200 uppercase">
+                        Kelola: {normalizeManagedRoles(u).join(', ')}
+                      </span>
+                    {:else}
+                      <span class="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
+                        Kelola: Belum diatur
+                      </span>
+                    {/if}
+                  {/if}
                   {#if u.isInvite}
                     <span class="badge-yellow">Menunggu Login Google</span>
                   {:else if isGuestUser(u)}
@@ -843,6 +1023,47 @@
           {/each}
         {/if}
       </div>
+
+      {#if filteredUsers.length > pageSize}
+        <div class="pt-3 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-slate-600">
+          <div class="flex flex-wrap items-center gap-2">
+            <span>
+              Menampilkan <strong>{pageStartIdx + 1}–{Math.min(pageStartIdx + pageSize, filteredUsers.length)}</strong>
+              dari <strong>{filteredUsers.length}</strong>
+            </span>
+            <select
+              aria-label="Jumlah baris per halaman"
+              class="input-field py-1.5 sm:py-1 text-xs w-auto"
+              bind:value={pageSize}
+            >
+              <option value={25}>25 / hal</option>
+              <option value={50}>50 / hal</option>
+              <option value={100}>100 / hal</option>
+            </select>
+          </div>
+          <div class="flex items-center gap-2 w-full sm:w-auto">
+            <button
+              type="button"
+              disabled={safePage <= 1}
+              onclick={() => (currentPage = safePage - 1)}
+              class="btn-secondary touch-manipulation flex-1 sm:flex-none py-2.5 sm:py-1.5 px-3 text-xs disabled:opacity-40"
+            >
+              Sebelumnya
+            </button>
+            <span class="whitespace-nowrap px-1 font-semibold text-slate-700">
+              {safePage} / {totalPages}
+            </span>
+            <button
+              type="button"
+              disabled={safePage >= totalPages}
+              onclick={() => (currentPage = safePage + 1)}
+              class="btn-secondary touch-manipulation flex-1 sm:flex-none py-2.5 sm:py-1.5 px-3 text-xs disabled:opacity-40"
+            >
+              Berikutnya
+            </button>
+          </div>
+        </div>
+      {/if}
     </div>
   </div>
 {/if}

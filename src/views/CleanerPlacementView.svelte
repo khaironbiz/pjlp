@@ -9,7 +9,11 @@
     getShiftsForRole,
     recordAuditLog
   } from '../services/adminService.js';
-  import { userHasAnyRole } from '../services/authService.js';
+  import {
+    canManageRole,
+    getManagedRolesMessage,
+    userHasAnyRole
+  } from '../services/authService.js';
   import {
     assignCleanerPlacement,
     computeBuildingFloorRecap,
@@ -46,8 +50,15 @@
       .sort((a, b) => a.name.localeCompare(b.name, 'id'))
   );
 
-  let canManage = $derived(userHasAnyRole(currentUser, ['admin', 'manajemen']));
-  let canReview = $derived(userHasAnyRole(currentUser, ['admin', 'manajemen', 'supervisor']));
+  let isManajemenOnly = $derived(
+    userHasAnyRole(currentUser, ['manajemen']) &&
+      !userHasAnyRole(currentUser, ['admin'])
+  );
+  let canManageCleaner = $derived(canManageRole(currentUser, 'cleaner'));
+  let canManage = $derived(canManageCleaner);
+  let canReview = $derived(
+    canManageCleaner || userHasAnyRole(currentUser, ['supervisor'])
+  );
 
   let selectedDate = $state(untrack(() => initialDate || todayISO));
   let selectedShift = $state(untrack(() => initialShift || 'P'));
@@ -445,6 +456,11 @@
 </script>
 
 <div class="space-y-4">
+  {#if isManajemenOnly && !canManageCleaner}
+    <div class="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
+      {getManagedRolesMessage('Cleaner')}
+    </div>
+  {/if}
   <!-- Header & Filter Periode -->
   <div class="card p-4 bg-white border-slate-200 space-y-3">
     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">

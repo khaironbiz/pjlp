@@ -5,6 +5,7 @@
     formatHoursID,
     recordAuditLog
   } from '../../services/adminService.js';
+  import { getLeaveBadgeClass } from '../../services/leaveService.js';
   import { saveRosterDatesBatch } from '../../services/rosterService.js';
   import { confirmDialog, numericChallengeDialog } from '../../utils/dialog.js';
   import { escapeHtml, formatDateID, getMonthNameID, getTodayISO } from '../../utils/format.js';
@@ -63,6 +64,8 @@
   let draftOverrides = $state({});
   let saving = $state(false);
   let showMobileDailyRecap = $state(false);
+  let currentPage = $state(1);
+  let pageSize = $state(20);
 
   let isEditActive = $derived(canEdit && editUnlocked);
 
@@ -240,6 +243,28 @@
     return base;
   });
 
+  // Reset paginasi saat filter / role / bulan berubah
+  $effect(() => {
+    void rosterRole;
+    void year;
+    void month;
+    void searchQuery;
+    void onlyDirtyUsers;
+    void selectedUids;
+    void pageSize;
+    untrack(() => {
+      currentPage = 1;
+    });
+  });
+
+  let effectivePageSize = $derived(pageSize <= 0 ? Math.max(1, filteredUsers.length) : pageSize);
+  let totalPages = $derived(Math.max(1, Math.ceil(filteredUsers.length / effectivePageSize)));
+  let safePage = $derived(Math.min(Math.max(1, currentPage), totalPages));
+  let pageStartIdx = $derived((safePage - 1) * effectivePageSize);
+  let pagedUsers = $derived(
+    filteredUsers.slice(pageStartIdx, pageStartIdx + effectivePageSize)
+  );
+
   function handleMoveUser(uid, delta) {
     if (isSubsetSelected) {
       selectedUids = shiftUidInOrder(selectedUids, uid, delta);
@@ -308,9 +333,9 @@
     pickerUid = '';
   }
 
-  // Baris tampilan per user (sudah termasuk ringkasan 1 bulan penuh live + soft warning M->P)
+  // Baris tampilan per user pada halaman aktif (rekap 1 bulan penuh live + soft warning M->P)
   let displayRows = $derived.by(() => {
-    return filteredUsers.map((staff) => {
+    return pagedUsers.map((staff) => {
       const counts = Object.fromEntries(shiftCodes.map((c) => [c, 0]));
       let totalShifts = 0;
       let effectiveHours = 0;
@@ -334,6 +359,7 @@
         const isDirty = key in draftOverrides;
         const isMulti = value.startsWith(MULTI_SHIFT_PREFIX);
         const hasMtoPWarning = mToPWarnings.has(d.iso);
+        const leave = rosterMap[d.iso]?.leaves?.[staff.uid] || null;
         return {
           iso: d.iso,
           day: d.day,
@@ -341,6 +367,7 @@
           isWeekend: d.isWeekend,
           isToday: d.iso === todayISO,
           holiday: holidayByDate[d.iso] || null,
+          leave,
           value,
           label: formatMatrixCellLabel(value),
           isDirty,
@@ -847,11 +874,11 @@
                 <strong class="text-teal-700">{formatHoursID(row.effectiveHours)}</strong>
               </div>
             </div>
-            {#if displayRows.length > 1 && !searchQuery.trim() && !onlyDirtyUsers}
+            {#if filteredUsers.length > 1 && !searchQuery.trim() && !onlyDirtyUsers}
               <div class="flex items-center gap-1 shrink-0">
                 <button
                   type="button"
-                  disabled={rowIdx === 0}
+                  disabled={pageStartIdx + rowIdx === 0}
                   onclick={() => handleMoveUser(row.uid, -1)}
                   aria-label={`Geser ${row.name} ke atas`}
                   class="touch-manipulation rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-30"
@@ -860,7 +887,7 @@
                 </button>
                 <button
                   type="button"
-                  disabled={rowIdx === displayRows.length - 1}
+                  disabled={pageStartIdx + rowIdx === filteredUsers.length - 1}
                   onclick={() => handleMoveUser(row.uid, 1)}
                   aria-label={`Geser ${row.name} ke bawah`}
                   class="touch-manipulation rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-30"
@@ -887,6 +914,14 @@
                     {String(cell.day).padStart(2, '0')} {cell.dayName}
                   </span>
                   <div class="flex items-center gap-1">
+                    {#if cell.leave}
+                      <span
+                        class="rounded border px-1 text-[9px] font-bold {getLeaveBadgeClass(cell.leave.leaveType)}"
+                        title={`${cell.leave.label || 'Cuti'}${cell.leave.isHospitalized ? ' (Dirawat)' : ''}: ${cell.leave.startDate} s.d. ${cell.leave.endDate}`}
+                      >
+                        {cell.leave.shortLabel || 'CT'}
+                      </span>
+                    {/if}
                     {#if cell.holiday}
                       <span class="rounded bg-rose-100 text-rose-700 px-1 text-[9px] font-bold" title={cell.holiday.name}>
                         Libur
@@ -997,11 +1032,11 @@
                         </div>
                       </div>
                     </div>
-                    {#if displayRows.length > 1 && !searchQuery.trim() && !onlyDirtyUsers}
+                    {#if filteredUsers.length > 1 && !searchQuery.trim() && !onlyDirtyUsers}
                       <div class="flex flex-col gap-0.5 shrink-0">
                         <button
                           type="button"
-                          disabled={rowIdx === 0}
+                          disabled={pageStartIdx + rowIdx === 0}
                           onclick={() => handleMoveUser(row.uid, -1)}
                           title="Geser ke atas"
                           aria-label={`Geser ${row.name} ke atas`}
@@ -1011,7 +1046,7 @@
                         </button>
                         <button
                           type="button"
-                          disabled={rowIdx === displayRows.length - 1}
+                          disabled={pageStartIdx + rowIdx === filteredUsers.length - 1}
                           onclick={() => handleMoveUser(row.uid, 1)}
                           title="Geser ke bawah"
                           aria-label={`Geser ${row.name} ke bawah`}
@@ -1077,6 +1112,14 @@
                           !
                         </span>
                       {/if}
+                      {#if cell.leave}
+                        <span
+                          class="mt-0.5 inline-flex items-center justify-center rounded border px-1 py-0 text-[9px] font-bold leading-tight {getLeaveBadgeClass(cell.leave.leaveType)}"
+                          title={`${cell.leave.label || 'Cuti'}${cell.leave.isHospitalized ? ' (Dirawat)' : ''}: ${cell.leave.startDate} s.d. ${cell.leave.endDate}`}
+                        >
+                          {cell.leave.shortLabel || 'CT'}
+                        </span>
+                      {/if}
                     </div>
                   </td>
                 {/each}
@@ -1115,6 +1158,51 @@
         </table>
       </div>
     </div>
+
+    <!-- Kontrol Paginasi Matriks Jadwal -->
+    {#if filteredUsers.length > 20}
+      <div class="card p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-slate-600">
+        <div class="flex flex-wrap items-center gap-2">
+          <span>
+            Pegawai <strong>{pageStartIdx + 1}–{Math.min(pageStartIdx + effectivePageSize, filteredUsers.length)}</strong>
+            dari <strong>{filteredUsers.length}</strong>
+          </span>
+          <select
+            aria-label="Jumlah pegawai per halaman"
+            class="input-field py-1.5 sm:py-1 text-xs w-auto"
+            bind:value={pageSize}
+          >
+            <option value={20}>20 / hal</option>
+            <option value={40}>40 / hal</option>
+            <option value={60}>60 / hal</option>
+            <option value={0}>Semua</option>
+          </select>
+        </div>
+        {#if totalPages > 1}
+          <div class="flex items-center gap-2 w-full sm:w-auto">
+            <button
+              type="button"
+              disabled={safePage <= 1}
+              onclick={() => (currentPage = safePage - 1)}
+              class="btn-secondary touch-manipulation flex-1 sm:flex-none py-2.5 sm:py-1.5 px-3 text-xs disabled:opacity-40"
+            >
+              Sebelumnya
+            </button>
+            <span class="whitespace-nowrap px-1 font-semibold text-slate-700">
+              {safePage} / {totalPages}
+            </span>
+            <button
+              type="button"
+              disabled={safePage >= totalPages}
+              onclick={() => (currentPage = safePage + 1)}
+              class="btn-secondary touch-manipulation flex-1 sm:flex-none py-2.5 sm:py-1.5 px-3 text-xs disabled:opacity-40"
+            >
+              Berikutnya
+            </button>
+          </div>
+        {/if}
+      </div>
+    {/if}
 
     <!-- Action Bar Simpan Batch & Reset -->
     {#if isEditActive}

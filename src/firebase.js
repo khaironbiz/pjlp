@@ -1,6 +1,7 @@
 import { initializeApp } from 'firebase/app';
 import { initializeAppCheck, ReCaptchaEnterpriseProvider } from 'firebase/app-check';
 import { getAuth } from 'firebase/auth';
+import { getDatabase } from 'firebase/database';
 import {
   getFirestore,
   initializeFirestore,
@@ -12,6 +13,7 @@ import { getStorage } from 'firebase/storage';
 const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY || '',
   authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || '',
+  databaseURL: import.meta.env.VITE_FIREBASE_DATABASE_URL || '',
   projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || '',
   storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || '',
   messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || '',
@@ -29,10 +31,15 @@ export const isFirebaseConfigured = Boolean(
   firebaseConfig.apiKey && firebaseConfig.projectId && firebaseConfig.appId
 );
 
+export const isRtdbConfigured = Boolean(
+  isFirebaseConfigured && firebaseConfig.databaseURL
+);
+
 let app = null;
 let appCheck = null;
 let auth = null;
 let db = null;
+let rtdb = null;
 let storage = null;
 
 if (isFirebaseConfigured) {
@@ -56,7 +63,10 @@ if (isFirebaseConfigured) {
   } catch {
     db = getFirestore(app);
   }
+  if (firebaseConfig.databaseURL) {
+    rtdb = getDatabase(app);
+  }
   storage = getStorage(app);
 }
 
-export { app, appCheck, auth, db, storage };
+export { app, appCheck, auth, db, rtdb, storage };

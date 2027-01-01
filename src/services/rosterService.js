@@ -173,6 +173,78 @@ export async function getYearlyRosters(year, roleId = 'supervisor') {
   return map;
 }
 
+export async function getRostersByDateAllRoles(isoDate) {
+  if (!isoDate) return [];
+  const targetDate = String(isoDate);
+  if (isFirebaseConfigured && db) {
+    const q = query(collection(db, 'shift_rosters'), where('date', '==', targetDate));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const data = d.data();
+      const meta = parseRosterDocMeta(d.id, data);
+      return { ...data, date: meta.date, roleId: meta.roleId };
+    });
+  }
+  const all = readLocalRosters();
+  const out = [];
+  for (const [docKey, docData] of Object.entries(all)) {
+    const meta = parseRosterDocMeta(docKey, docData);
+    if (meta.date === targetDate) {
+      out.push({ ...docData, date: meta.date, roleId: meta.roleId });
+    }
+  }
+  return out;
+}
+
+export async function getMonthlyRostersAllRoles(year, month) {
+  const y = Number(year);
+  const m = Number(month);
+  if (isFirebaseConfigured && db) {
+    const q = query(
+      collection(db, 'shift_rosters'),
+      where('year', '==', y),
+      where('month', '==', m)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const data = d.data();
+      const meta = parseRosterDocMeta(d.id, data);
+      return { ...data, date: meta.date, roleId: meta.roleId };
+    });
+  }
+  const all = readLocalRosters();
+  const out = [];
+  for (const [docKey, docData] of Object.entries(all)) {
+    const meta = parseRosterDocMeta(docKey, docData);
+    if (Number(docData.year) === y && Number(docData.month) === m) {
+      out.push({ ...docData, date: meta.date, roleId: meta.roleId });
+    }
+  }
+  return out;
+}
+
+export async function getYearlyRostersAllRoles(year) {
+  const y = Number(year);
+  if (isFirebaseConfigured && db) {
+    const q = query(collection(db, 'shift_rosters'), where('year', '==', y));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const data = d.data();
+      const meta = parseRosterDocMeta(d.id, data);
+      return { ...data, date: meta.date, roleId: meta.roleId };
+    });
+  }
+  const all = readLocalRosters();
+  const out = [];
+  for (const [docKey, docData] of Object.entries(all)) {
+    const meta = parseRosterDocMeta(docKey, docData);
+    if (Number(docData.year) === y) {
+      out.push({ ...docData, date: meta.date, roleId: meta.roleId });
+    }
+  }
+  return out;
+}
+
 export async function getAllRosters() {
   if (isFirebaseConfigured && db) {
     const snap = await getDocs(collection(db, 'shift_rosters'));
@@ -486,6 +558,10 @@ export async function saveShiftRoomAssignments(
   return updated;
 }
 
+export function getConfirmationDocId(shiftCode, uid) {
+  return `${String(shiftCode || '').trim()}__${String(uid || '').trim()}`;
+}
+
 export function getUserShiftConfirmation(rosterDoc, shiftCode, uid) {
   if (!rosterDoc?.confirmations || !shiftCode || !uid) return null;
   const shiftMap = rosterDoc.confirmations[shiftCode];
@@ -493,8 +569,29 @@ export function getUserShiftConfirmation(rosterDoc, shiftCode, uid) {
   return shiftMap[uid] || null;
 }
 
+export async function getUserAttendanceConfirmationDoc(date, roleId = 'supervisor', shiftCode, uid) {
+  if (!date || !shiftCode || !uid) return null;
+  const targetRole = normalizeRosterRoleId(roleId);
+  const docId = getRosterDocId(date, targetRole);
+  const confirmId = getConfirmationDocId(shiftCode, uid);
+
+  if (isFirebaseConfigured && db) {
+    try {
+      const snap = await getDoc(
+        doc(db, 'shift_rosters', docId, 'attendance_confirmations', confirmId)
+      );
+      return snap.exists() ? snap.data() : null;
+    } catch {
+      return null;
+    }
+  }
+
+  const all = readLocalRosters();
+  return getUserShiftConfirmation(all[docId], shiftCode, uid);
+}
+
 export async function saveRosterAttendanceConfirmation(
-  { date, roleId = 'supervisor', shiftCode, status = 'confirmed', reason = '' },
+  { date, roleId = 'supervisor', shiftCode, status = 'confirmed', reason = '', rosterDoc = null },
   currentUser
 ) {
   if (!date || !shiftCode) throw new Error('Tanggal dan shift wajib ditentukan.');
@@ -502,11 +599,12 @@ export async function saveRosterAttendanceConfirmation(
   const normalizedStatus = status === 'declined' ? 'declined' : 'confirmed';
   const targetRole = normalizeRosterRoleId(roleId);
   const docId = getRosterDocId(date, targetRole);
+  const confirmId = getConfirmationDocId(shiftCode, currentUser.uid);
   const actorUid = currentUser.uid;
   const actorName = currentUser.displayName || currentUser.username || 'Petugas';
   const cleanReason = String(reason || '').trim().slice(0, 300);
 
-  const applyToDoc = (docData) => {
+  const verifyScheduled = (docData) => {
     if (!docData) {
       throw new Error('Jadwal roster untuk tanggal ini tidak ditemukan.');
     }
@@ -514,56 +612,57 @@ export async function saveRosterAttendanceConfirmation(
     if (!scheduled.some((s) => s.uid === actorUid)) {
       throw new Error('Anda tidak terjadwal jaga pada tanggal dan shift ini.');
     }
-    const prevConfirmations = docData.confirmations || {};
-    const prevShiftMap = { ...(prevConfirmations[shiftCode] || {}) };
-    const nowIso = new Date().toISOString();
-    prevShiftMap[actorUid] = {
-      uid: actorUid,
-      name: actorName,
-      status: normalizedStatus,
-      reason: normalizedStatus === 'declined' ? cleanReason : '',
-      confirmedAt: nowIso
-    };
-    return {
-      nextConfirmations: {
-        ...prevConfirmations,
-        [shiftCode]: prevShiftMap
-      },
-      nowIso
-    };
+  };
+
+  const nowIso = new Date().toISOString();
+  const payload = {
+    uid: actorUid,
+    name: actorName,
+    shiftCode: String(shiftCode),
+    status: normalizedStatus,
+    reason: normalizedStatus === 'declined' ? cleanReason : '',
+    confirmedAt: nowIso
   };
 
   if (isFirebaseConfigured && db) {
-    const ref = doc(db, 'shift_rosters', docId);
-    let updatedDoc = null;
-    await runTransaction(db, async (tx) => {
-      const snap = await tx.get(ref);
-      const data = snap.exists() ? snap.data() : null;
-      const { nextConfirmations, nowIso } = applyToDoc(data);
-      tx.update(ref, {
-        confirmations: nextConfirmations,
-        updatedAt: nowIso,
-        serverUpdatedAt: serverTimestamp()
-      });
-      updatedDoc = {
-        date,
-        roleId: targetRole,
-        ...data,
-        confirmations: nextConfirmations,
-        updatedAt: nowIso
-      };
+    // Verifikasi jadwal tanpa runTransaction agar 100+ pegawai bisa konfirmasi bersamaan
+    const sourceDoc = rosterDoc || (await getRosterByDate(date, targetRole));
+    verifyScheduled(sourceDoc);
+
+    const confirmRef = doc(db, 'shift_rosters', docId, 'attendance_confirmations', confirmId);
+    await setDoc(confirmRef, {
+      ...payload,
+      serverUpdatedAt: serverTimestamp()
     });
-    return updatedDoc;
+    return {
+      ...sourceDoc,
+      date,
+      roleId: targetRole,
+      confirmations: {
+        ...(sourceDoc.confirmations || {}),
+        [shiftCode]: {
+          ...((sourceDoc.confirmations && sourceDoc.confirmations[shiftCode]) || {}),
+          [actorUid]: payload
+        }
+      },
+      updatedAt: nowIso
+    };
   }
 
   const all = readLocalRosters();
   const data = all[docId];
-  const { nextConfirmations, nowIso } = applyToDoc(data);
+  verifyScheduled(data);
+  const prevConfirmations = data.confirmations || {};
+  const prevShiftMap = { ...(prevConfirmations[shiftCode] || {}) };
+  prevShiftMap[actorUid] = payload;
   const updated = {
     ...data,
     date,
     roleId: targetRole,
-    confirmations: nextConfirmations,
+    confirmations: {
+      ...prevConfirmations,
+      [shiftCode]: prevShiftMap
+    },
     updatedAt: nowIso
   };
   all[docId] = updated;

@@ -296,6 +296,16 @@
 </script>
 
 <div class="space-y-4">
+  <div class="rounded-xl border border-sky-200 bg-sky-50/70 p-3 text-xs text-sky-900 space-y-1">
+    <div class="font-bold">Catatan Strategi Backup Skala Besar (1.200+ Pegawai)</div>
+    <p class="leading-relaxed">
+      Backup JSON di browser cocok untuk konfigurasi dan skala data awal. Saat volume laporan
+      harian mencapai puluhan hingga ratusan ribu dokumen, disarankan mengaktifkan
+      <strong>Firestore Scheduled Export (Cloud Storage)</strong> pada paket Blaze agar backup
+      tetap stabil tanpa membebani memori browser.
+    </p>
+  </div>
+
   <!-- Reminder Banner -->
   {#if reminderState.kind === 'loading'}
     <div class="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">

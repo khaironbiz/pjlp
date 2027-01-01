@@ -23,7 +23,11 @@
     queryAsperReports,
     verifyAsperReport
   } from '../services/asperReportService.js';
-  import { userHasAnyRole } from '../services/authService.js';
+  import {
+    canManageRole,
+    getManagedRolesMessage,
+    userHasAnyRole
+  } from '../services/authService.js';
   import { getCachedFileUrl, getFileUrl } from '../services/fileService.js';
   import { getRosterByDate, normalizeShiftSlots } from '../services/rosterService.js';
   import { confirmDialog, promptDialog } from '../utils/dialog.js';
@@ -46,9 +50,14 @@
       }))
       .sort((a, b) => a.name.localeCompare(b.name, 'id'))
   );
-  let canManage = $derived(userHasAnyRole(currentUser, ['admin', 'manajemen']));
+  let isManajemenOnly = $derived(
+    userHasAnyRole(currentUser, ['manajemen']) &&
+      !userHasAnyRole(currentUser, ['admin'])
+  );
+  let canManageAsper = $derived(canManageRole(currentUser, 'asper'));
+  let canManage = $derived(canManageAsper);
   let canReview = $derived(
-    userHasAnyRole(currentUser, ['admin', 'manajemen', 'supervisor', 'karu'])
+    canManageAsper || userHasAnyRole(currentUser, ['supervisor', 'karu'])
   );
 
   let selectedDate = $state(untrack(() => initialDate || todayISO));
@@ -305,6 +314,11 @@
 </script>
 
 <div class="space-y-4">
+  {#if isManajemenOnly && !canManageAsper}
+    <div class="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
+      {getManagedRolesMessage('Asper')}
+    </div>
+  {/if}
   <!-- Kontrol -->
   <div class="card p-4 space-y-3">
     <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">

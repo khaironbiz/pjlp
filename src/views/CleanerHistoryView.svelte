@@ -9,7 +9,7 @@
     normalizeFloor
   } from '../data/defaultUnits.js';
   import { recordAuditLog } from '../services/adminService.js';
-  import { userHasAnyRole } from '../services/authService.js';
+  import { canManageRole, userHasAnyRole } from '../services/authService.js';
   import {
     getCleanerPlacement,
     getPlacementStatusMeta,
@@ -51,9 +51,13 @@
   const years = [initY - 1, initY, initY + 1];
 
   let currentUser = $derived(appState.currentUser);
-  let canVerify = $derived(userHasAnyRole(currentUser, ['admin', 'karu', 'supervisor']));
+  let canVerify = $derived(
+    canManageRole(currentUser, 'cleaner') ||
+      userHasAnyRole(currentUser, ['admin', 'karu', 'supervisor'])
+  );
   let canApprovePlacement = $derived(
-    userHasAnyRole(currentUser, ['admin', 'manajemen', 'supervisor'])
+    canManageRole(currentUser, 'cleaner') ||
+      userHasAnyRole(currentUser, ['admin', 'supervisor'])
   );
   let canDelete = $derived(currentUser?.role === 'admin');
   let activeUnits = $derived((appState.units || []).filter((u) => u.active !== false));
