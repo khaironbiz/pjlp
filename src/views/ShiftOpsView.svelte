@@ -73,6 +73,15 @@
   let savingMeta = $state(false);
   let stageRefreshKey = $state(0);
   let CleanerPlacementViewComp = $state(null);
+  let AsperPlacementViewComp = $state(null);
+
+  $effect(() => {
+    if (activeStage === 'asper_placements' && !AsperPlacementViewComp) {
+      import('./AsperPlacementView.svelte').then((mod) => {
+        AsperPlacementViewComp = mod.default;
+      });
+    }
+  });
 
   $effect(() => {
     if (activeStage === 'cleaner_placements' && !CleanerPlacementViewComp) {
@@ -396,6 +405,15 @@
             : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'}"
         >
           Penempatan Cleaner
+        </button>
+        <button
+          type="button"
+          onclick={() => handleStageChange('asper_placements')}
+          class="whitespace-nowrap shrink-0 touch-manipulation rounded-lg border px-3 py-2 text-xs font-semibold transition {activeStage === 'asper_placements'
+            ? 'bg-sky-600 text-white border-sky-600 shadow-sm'
+            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'}"
+        >
+          Penempatan Asper
         </button>
       </div>
 
@@ -1043,6 +1061,21 @@
     {:else}
       <div class="card p-8 text-center text-sm text-slate-500">
         Memuat modul Penempatan Harian Cleaner...
+      </div>
+    {/if}
+  {:else if activeStage === 'asper_placements'}
+    {#if AsperPlacementViewComp}
+      {#key `${selectedDate}:${selectedShift}:${stageRefreshKey}`}
+        <AsperPlacementViewComp
+          state={appState}
+          {callbacks}
+          initialDate={selectedDate}
+          initialShift={selectedShift}
+        />
+      {/key}
+    {:else}
+      <div class="card p-8 text-center text-sm text-slate-500">
+        Memuat modul Penempatan Harian Asper...
       </div>
     {/if}
   {/if}

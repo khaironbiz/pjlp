@@ -42,9 +42,21 @@ describe('Hash Router & RBAC Guards (router.svelte.js)', () => {
     expect(isTabAllowed('shift_ops', supervisor)).toBe(true);
     expect(isTabAllowed('shift_ops', cleaner)).toBe(false);
 
-    // Multi-role user with cleaner in roles[] can access cleaner tabs
-    expect(isTabAllowed('cleaner_form', multiRoleCleaner)).toBe(true);
-    expect(isTabAllowed('cleaner_history', multiRoleCleaner)).toBe(true);
-    expect(getVisibleTabs(multiRoleCleaner).map((t) => t.id)).toContain('cleaner_form');
+    // Multi-role: menu cleaner hanya tampil saat role aktif = cleaner
+    expect(isTabAllowed('cleaner_form', multiRoleCleaner)).toBe(false);
+    expect(getVisibleTabs(multiRoleCleaner).map((t) => t.id)).not.toContain('cleaner_form');
+    const asCleaner = { ...multiRoleCleaner, role: 'cleaner' };
+    expect(isTabAllowed('cleaner_form', asCleaner)).toBe(true);
+    expect(isTabAllowed('cleaner_history', asCleaner)).toBe(true);
+    expect(getVisibleTabs(asCleaner).map((t) => t.id)).toContain('cleaner_form');
+
+    // Asper + Cleaner: menu mengikuti role aktif
+    const asperCleaner = { uid: 'x1', role: 'asper', roles: ['cleaner', 'asper'], active: true };
+    const asperIds = getVisibleTabs(asperCleaner).map((t) => t.id);
+    expect(asperIds).toContain('asper_report');
+    expect(asperIds).not.toContain('cleaner_form');
+    const cleanerIds = getVisibleTabs({ ...asperCleaner, role: 'cleaner' }).map((t) => t.id);
+    expect(cleanerIds).toContain('cleaner_form');
+    expect(cleanerIds).not.toContain('asper_report');
   });
 });

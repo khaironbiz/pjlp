@@ -18,6 +18,7 @@
     startAppLifecycle
   } from './stores/app.svelte.js';
   import AdminView from './views/admin/AdminView.svelte';
+  import AsperReportView from './views/AsperReportView.svelte';
   import CleanerFormView from './views/CleanerFormView.svelte';
   import CleanerHistoryView from './views/CleanerHistoryView.svelte';
   import FormView from './views/FormView.svelte';
@@ -127,14 +128,16 @@
         <ShiftOpsView state={appState} {callbacks} />
       {:else if (appState.activeTab === 'history' || appState.activeTab === 'report') && canViewReportRecap(appState.currentUser)}
         <HistoryView state={appState} {callbacks} />
-      {:else if appState.activeTab === 'cleaner_form' && (userHasAnyRole(appState.currentUser, ['cleaner']) || canAccessAdminPanel(appState.currentUser))}
+      {:else if appState.activeTab === 'cleaner_form' && (appState.currentUser?.role === 'cleaner' || canAccessAdminPanel(appState.currentUser))}
         <CleanerFormView state={appState} {callbacks} />
-      {:else if appState.activeTab === 'cleaner_history' && (userHasAnyRole(appState.currentUser, ['cleaner']) || canAccessAdminPanel(appState.currentUser))}
+      {:else if appState.activeTab === 'cleaner_history' && (appState.currentUser?.role === 'cleaner' || canAccessAdminPanel(appState.currentUser))}
         <CleanerHistoryView
           state={appState}
           {callbacks}
-          isPersonalOnly={userHasAnyRole(appState.currentUser, ['cleaner']) && !canAccessAdminPanel(appState.currentUser)}
+          isPersonalOnly={appState.currentUser?.role === 'cleaner' && !canAccessAdminPanel(appState.currentUser)}
         />
+      {:else if appState.activeTab === 'asper_report' && (appState.currentUser?.role === 'asper' || canAccessAdminPanel(appState.currentUser))}
+        <AsperReportView state={appState} {callbacks} />
       {:else if appState.activeTab === 'roster' || !canAccessAdminPanel(appState.currentUser)}
         <RosterView state={appState} {callbacks} />
       {:else}

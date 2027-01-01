@@ -57,9 +57,21 @@
   let activeRoleId = $state(
     untrack(() => {
       const roles = getUserRosterRoles(appState.currentUser, getDynamicRosterRoles());
+      const activeRole = appState.currentUser?.role;
+      if (activeRole && roles.some((r) => r.roleId === activeRole)) return activeRole;
       return roles[0]?.roleId || appState.currentUser?.role || 'cleaner';
     })
   );
+
+  // Ikuti role aktif global (pemilih "Role" di header)
+  $effect(() => {
+    const globalRole = currentUser?.role;
+    if (globalRole && myRoles.some((r) => r.roleId === globalRole)) {
+      untrack(() => {
+        activeRoleId = globalRole;
+      });
+    }
+  });
   let year = $state(initY);
   let month = $state(initM);
   let onlyScheduled = $state(false);

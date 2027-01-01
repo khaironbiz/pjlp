@@ -268,6 +268,60 @@ service cloud.firestore {
             && resource.data.status == 'proposed');
     }
 
+    match /asper_placements/{placementId} {
+      allow read: if (isActiveUser() && resource.data.asper.uid == request.auth.uid)
+        || hasRole(['admin', 'manajemen', 'supervisor', 'karu']);
+      allow create: if hasRole(['admin', 'manajemen'])
+        || (hasRole(['asper'])
+            && request.resource.data.asper.uid == request.auth.uid
+            && request.resource.data.source == 'asper_proposed'
+            && request.resource.data.status == 'proposed');
+      allow update: if hasRole(['admin', 'manajemen'])
+        || (hasRole(['supervisor', 'karu'])
+            && request.resource.data.asper.uid == resource.data.asper.uid
+            && request.resource.data.date == resource.data.date
+            && request.resource.data.shiftCode == resource.data.shiftCode
+            && request.resource.data.status in ['approved', 'rejected']
+            && request.resource.data.diff(resource.data).affectedKeys()
+                 .hasOnly(['status', 'reviewedBy', 'reviewedAt', 'reviewNote', 'updatedAt', 'serverUpdatedAt']))
+        || (hasRole(['asper'])
+            && resource.data.asper.uid == request.auth.uid
+            && resource.data.status in ['proposed', 'rejected', 'assigned']
+            && request.resource.data.asper.uid == resource.data.asper.uid
+            && request.resource.data.date == resource.data.date
+            && request.resource.data.shiftCode == resource.data.shiftCode
+            && request.resource.data.status == 'proposed');
+      allow delete: if hasRole(['admin', 'manajemen'])
+        || (hasRole(['asper'])
+            && resource.data.asper.uid == request.auth.uid
+            && resource.data.source == 'asper_proposed'
+            && resource.data.status == 'proposed');
+    }
+
+    match /asper_reports/{reportId} {
+      allow read: if (isActiveUser() && resource.data.asper.uid == request.auth.uid)
+        || hasRole(['admin', 'manajemen', 'supervisor', 'karu']);
+      allow create: if hasRole(['admin'])
+        || (hasRole(['asper'])
+            && request.resource.data.asper.uid == request.auth.uid
+            && request.resource.data.verification.locked == false);
+      allow update: if hasRole(['admin'])
+        || (hasRole(['manajemen', 'supervisor', 'karu'])
+            && request.resource.data.asper.uid == resource.data.asper.uid
+            && request.resource.data.status in ['approved', 'revision']
+            && request.resource.data.diff(resource.data).affectedKeys()
+                 .hasOnly(['status', 'hadRevision', 'verification', 'updatedAt', 'serverUpdatedAt']))
+        || (hasRole(['asper'])
+            && resource.data.asper.uid == request.auth.uid
+            && resource.data.verification.locked == false
+            && request.resource.data.asper.uid == resource.data.asper.uid
+            && request.resource.data.verification.locked == false);
+      allow delete: if hasRole(['admin'])
+        || (hasRole(['asper'])
+            && resource.data.asper.uid == request.auth.uid
+            && resource.data.status == 'draft');
+    }
+
     match /facility_issues/{issueId} {
       allow read: if (isActiveUser() && resource.data.reportedBy.uid == request.auth.uid)
         || hasRole(['admin', 'manajemen', 'supervisor', 'karu', 'cleaner']);

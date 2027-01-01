@@ -18,6 +18,7 @@ const KNOWN_TABS = new Set([
   'preview',
   'cleaner_form',
   'cleaner_history',
+  'asper_report',
   'roster'
 ]);
 
@@ -40,6 +41,16 @@ export function resolveAdminTarget(subTab) {
   return { tab: 'admin_rooms', subTab: 'monitoring' };
 }
 
+/**
+ * Menu khusus role lapangan (cleaner/asper) mengikuti ROLE AKTIF (`user.role`)
+ * agar user multi-role tidak melihat menu role lain sekaligus.
+ */
+function isActiveFieldRole(user, roleId) {
+  if (!user) return false;
+  if (user.role) return String(user.role).toLowerCase() === roleId;
+  return userHasAnyRole(user, [roleId]);
+}
+
 export function isTabAllowed(tabId, user) {
   if (!user) return false;
   if (tabId === 'form' || tabId === 'preview') {
@@ -48,8 +59,11 @@ export function isTabAllowed(tabId, user) {
   if (tabId === 'history' || tabId === 'report' || tabId === 'shift_ops') {
     return canViewReportRecap(user);
   }
+  if (tabId === 'asper_report') {
+    return isActiveFieldRole(user, 'asper') || canAccessAdminPanel(user);
+  }
   if (tabId === 'cleaner_form' || tabId === 'cleaner_history') {
-    return userHasAnyRole(user, ['cleaner']) || canAccessAdminPanel(user);
+    return isActiveFieldRole(user, 'cleaner') || canAccessAdminPanel(user);
   }
   if (
     tabId === 'admin' ||
@@ -78,9 +92,12 @@ export function getVisibleTabs(user, pendingGuestCount = 0) {
     tabs.push({ id: 'shift_ops', label: 'Operasional Shift' });
     tabs.push({ id: 'history', label: 'Laporan' });
   }
-  if (userHasAnyRole(user, ['cleaner'])) {
+  if (isActiveFieldRole(user, 'cleaner')) {
     tabs.push({ id: 'cleaner_form', label: 'Laporan Cleaner' });
     tabs.push({ id: 'cleaner_history', label: 'Kinerja Saya' });
+  }
+  if (isActiveFieldRole(user, 'asper')) {
+    tabs.push({ id: 'asper_report', label: 'Laporan Asper' });
   }
   tabs.push({
     id: 'roster',

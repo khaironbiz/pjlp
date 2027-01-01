@@ -999,12 +999,35 @@ export async function getExtraBackupCollections() {
     registration_tokens: [],
     cleaner_reports: [],
     cleaner_placements: [],
+    asper_placements: [],
+    asper_reports: [],
     facility_issues: [],
     shift_briefings: [],
     field_inspections: [],
     shift_incidents: [],
     inspection_instruments: []
   };
+
+  if (isFirebaseConfigured && db) {
+    const [apSnap, arSnap] = await Promise.all([
+      getDocs(collection(db, 'asper_placements')).catch(() => null),
+      getDocs(collection(db, 'asper_reports')).catch(() => null)
+    ]);
+    if (apSnap) result.asper_placements = apSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    if (arSnap) result.asper_reports = arSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  } else {
+    for (const [field, key] of [
+      ['asper_placements', 'pjlp_local_asper_placements_v1'],
+      ['asper_reports', 'pjlp_local_asper_reports_v1']
+    ]) {
+      try {
+        const parsed = JSON.parse(localStorage.getItem(key) || '{}') || {};
+        result[field] = Object.entries(parsed).map(([id, val]) => ({ id, ...(val || {}) }));
+      } catch {
+        result[field] = [];
+      }
+    }
+  }
 
   if (isFirebaseConfigured && db) {
     const [rtSnap, dapSnap, tokSnap, crSnap, cpSnap, fiSnap, sbSnap, finspSnap, siSnap, instSnap] = await Promise.all([
@@ -1309,6 +1332,41 @@ export async function restoreSystemBackup(payload, currentUser, helpers = {}) {
         summary.cleanerPlacements = (summary.cleanerPlacements || 0) + 1;
       }
       localStorage.setItem(key, JSON.stringify(map));
+    }
+  }
+
+  for (const [field, colName, localKey, summaryKey, idKey] of [
+    ['asper_placements', 'asper_placements', 'pjlp_local_asper_placements_v1', 'asperPlacements', 'placementId'],
+    ['asper_reports', 'asper_reports', 'pjlp_local_asper_reports_v1', 'asperReports', 'reportId']
+  ]) {
+    const rows = payload[field];
+    if (!Array.isArray(rows) || rows.length === 0) continue;
+    if (isFirebaseConfigured && db) {
+      for (const row of rows) {
+        const docId = row?.id || row?.[idKey];
+        if (!docId) continue;
+        const { id: _id, serverUpdatedAt: _su, ...clean } = row;
+        await setDoc(
+          doc(db, colName, docId),
+          { ...clean, [idKey]: docId, serverUpdatedAt: serverTimestamp() },
+          { merge: true }
+        );
+        summary[summaryKey] = (summary[summaryKey] || 0) + 1;
+      }
+    } else {
+      let map = {};
+      try {
+        map = JSON.parse(localStorage.getItem(localKey) || '{}') || {};
+      } catch {
+        map = {};
+      }
+      for (const row of rows) {
+        const docId = row?.id || row?.[idKey];
+        if (!docId) continue;
+        map[docId] = row;
+        summary[summaryKey] = (summary[summaryKey] || 0) + 1;
+      }
+      localStorage.setItem(localKey, JSON.stringify(map));
     }
   }
 

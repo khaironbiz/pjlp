@@ -20,6 +20,7 @@
     confirmLabel = 'Simpan Penempatan',
     showUseLastButton = false,
     lastUnitIds = [],
+    staffLabel = 'Cleaner',
     showCleanerSelect = false,
     cleanerOptions = [],
     initialCleanerUid = '',
@@ -128,7 +129,7 @@
 
   async function handleSubmit() {
     if (showCleanerSelect && !selectedCleanerUid) {
-      errorMsg = 'Pilih petugas Cleaner terlebih dahulu.';
+      errorMsg = `Pilih petugas ${staffLabel} terlebih dahulu.`;
       return;
     }
     if (selectedIds.length === 0) {
@@ -155,7 +156,7 @@
     {#if showCleanerSelect}
       <div>
         <label for="placement-cleaner-select" class="block text-xs font-semibold text-slate-700 mb-1">
-          Petugas Cleaner <span class="text-rose-500">*</span>
+          Petugas {staffLabel} <span class="text-rose-500">*</span>
         </label>
         <select
           id="placement-cleaner-select"
@@ -163,7 +164,7 @@
           disabled={cleanerSelectDisabled}
           class="input-field"
         >
-          <option value="">-- Pilih Petugas Cleaner --</option>
+          <option value="">-- Pilih Petugas {staffLabel} --</option>
           {#each cleanerOptions as opt (opt.uid)}
             <option value={opt.uid}>
               {opt.scheduled ? '★ ' : ''}{opt.name}{opt.scheduled ? ' (Terjadwal Shift Ini)' : ''}
