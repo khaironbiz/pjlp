@@ -23,6 +23,33 @@ export const PERMISSION_DEFINITIONS = [
   { key: 'accessAdminPanel', label: 'Akses Panel Admin', desc: 'Mengakses menu Kelola Ruangan, Instalasi, User & Role' }
 ];
 
+export const DEFAULT_PJLP_SERVICE_ROLE_IDS = ['cleaner', 'keamanan', 'asper', 'porter', 'pramu_saji'];
+
+const ROLE_BADGE_PALETTE = {
+  cleaner: 'bg-teal-50 text-teal-700 border-teal-200',
+  keamanan: 'bg-indigo-50 text-indigo-700 border-indigo-200',
+  asper: 'bg-sky-50 text-sky-700 border-sky-200',
+  porter: 'bg-amber-50 text-amber-700 border-amber-200',
+  pramu_saji: 'bg-rose-50 text-rose-700 border-rose-200'
+};
+
+const CUSTOM_BADGE_ROTATION = [
+  'bg-violet-50 text-violet-700 border-violet-200',
+  'bg-emerald-50 text-emerald-700 border-emerald-200',
+  'bg-cyan-50 text-cyan-700 border-cyan-200',
+  'bg-orange-50 text-orange-700 border-orange-200',
+  'bg-fuchsia-50 text-fuchsia-700 border-fuchsia-200'
+];
+
+function getBadgeClassForRoleId(roleId) {
+  if (ROLE_BADGE_PALETTE[roleId]) return ROLE_BADGE_PALETTE[roleId];
+  let hash = 0;
+  for (let i = 0; i < roleId.length; i += 1) {
+    hash = (hash * 31 + roleId.charCodeAt(i)) >>> 0;
+  }
+  return CUSTOM_BADGE_ROTATION[hash % CUSTOM_BADGE_ROTATION.length];
+}
+
 export const ROSTER_ROLES = [
   { roleId: 'supervisor', label: 'Supervisor', shortLabel: 'Supervisor' },
   { roleId: 'cleaner', label: 'Cleaner', shortLabel: 'Cleaner' },
@@ -215,7 +242,15 @@ export const DEFAULT_ROLES = [
   }
 ];
 
-let cachedRolesMap = Object.fromEntries(DEFAULT_ROLES.map((r) => [r.roleId, structuredClone(r)]));
+let cachedRolesMap = Object.fromEntries(
+  DEFAULT_ROLES.map((r) => [
+    r.roleId,
+    {
+      ...structuredClone(r),
+      isPjlpService: DEFAULT_PJLP_SERVICE_ROLE_IDS.includes(r.roleId)
+    }
+  ])
+);
 
 function normalizePermissions(rawPerms, fallbackPerms = {}) {
   const out = {};
@@ -232,19 +267,21 @@ function normalizeRoleRecord(raw) {
   const perms = isAdmin
     ? normalizePermissions(DEFAULT_ROLES[0].permissions)
     : normalizePermissions(raw?.permissions, defaultMatch?.permissions);
+  const defaultIsPjlp = DEFAULT_PJLP_SERVICE_ROLE_IDS.includes(roleId);
   return {
     roleId,
     name: String(raw?.name || defaultMatch?.name || roleId.toUpperCase()).trim(),
     description: String(raw?.description ?? defaultMatch?.description ?? '').trim(),
     system: Boolean(raw?.system ?? defaultMatch?.system ?? false),
     active: isAdmin ? true : raw?.active !== false,
+    isPjlpService: isAdmin ? false : Boolean(raw?.isPjlpService ?? defaultMatch?.isPjlpService ?? defaultIsPjlp),
     permissions: perms,
     updatedAt: raw?.updatedAt || null
   };
 }
 
 export function setCachedRoles(rolesList) {
-  const next = Object.fromEntries(DEFAULT_ROLES.map((r) => [r.roleId, structuredClone(r)]));
+  const next = Object.fromEntries(DEFAULT_ROLES.map((r) => [r.roleId, normalizeRoleRecord(r)]));
   for (const r of rolesList || []) {
     if (!r?.roleId) continue;
     const norm = normalizeRoleRecord(r);
@@ -258,6 +295,50 @@ export function getCachedRolesList() {
     if (a.system !== b.system) return a.system ? -1 : 1;
     return a.name.localeCompare(b.name, 'id');
   });
+}
+
+export function getDynamicPjlpServiceRoles() {
+  const list = getCachedRolesList().filter(
+    (r) => r.active !== false && Boolean(r.isPjlpService)
+  );
+  // Urutkan 5 role bawaan dulu sesuai urutan operasional, lalu role kustom baru secara alfabetis
+  list.sort((a, b) => {
+    const idxA = DEFAULT_PJLP_SERVICE_ROLE_IDS.indexOf(a.roleId);
+    const idxB = DEFAULT_PJLP_SERVICE_ROLE_IDS.indexOf(b.roleId);
+    if (idxA >= 0 && idxB >= 0) return idxA - idxB;
+    if (idxA >= 0) return -1;
+    if (idxB >= 0) return 1;
+    return a.name.localeCompare(b.name, 'id');
+  });
+  return list.map((r) => ({
+    roleId: r.roleId,
+    label: r.name,
+    shortLabel: r.name,
+    badgeClass: getBadgeClassForRoleId(r.roleId)
+  }));
+}
+
+export function getDynamicPjlpRoleIds() {
+  return getDynamicPjlpServiceRoles().map((r) => r.roleId);
+}
+
+export function getDynamicRoleMeta(roleId) {
+  const clean = String(roleId || '').trim().toLowerCase();
+  const cfg = cachedRolesMap[clean];
+  if (cfg) {
+    return {
+      roleId: cfg.roleId,
+      label: cfg.name,
+      shortLabel: cfg.name,
+      badgeClass: getBadgeClassForRoleId(cfg.roleId)
+    };
+  }
+  return {
+    roleId: clean,
+    label: clean ? clean.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) : '-',
+    shortLabel: clean ? clean.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) : '-',
+    badgeClass: getBadgeClassForRoleId(clean || 'other')
+  };
 }
 
 export function getRoleConfig(roleId) {
@@ -350,12 +431,14 @@ export async function saveRoleConfig(input) {
 
   const isSystem = DEFAULT_ROLES.some((d) => d.roleId === cleanId) || Boolean(input.system);
   const isAdmin = cleanId === 'admin';
+  const defaultIsPjlp = DEFAULT_PJLP_SERVICE_ROLE_IDS.includes(cleanId);
   const payload = {
     roleId: cleanId,
     name: input.name.trim(),
     description: String(input.description || '').trim(),
     system: isSystem,
     active: isAdmin ? true : input.active !== false,
+    isPjlpService: isAdmin ? false : Boolean(input.isPjlpService ?? defaultIsPjlp),
     permissions: isAdmin
       ? normalizePermissions(DEFAULT_ROLES[0].permissions)
       : normalizePermissions(input.permissions)

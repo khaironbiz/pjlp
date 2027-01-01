@@ -40,7 +40,13 @@ export async function confirmDialog({
     reverseButtons: true,
     focusCancel: danger,
     confirmButtonColor: danger ? '#e11d48' : '#0d9488',
-    cancelButtonColor: '#64748b'
+    cancelButtonColor: '#64748b',
+    customClass: {
+      popup: 'w-[94vw] max-w-md rounded-2xl',
+      actions: 'flex flex-col sm:flex-row w-full gap-2 px-4 sm:px-0',
+      confirmButton: 'w-full sm:w-auto m-0 py-3 sm:py-2.5 touch-manipulation',
+      cancelButton: 'w-full sm:w-auto m-0 py-3 sm:py-2.5 touch-manipulation'
+    }
   });
   return Boolean(res.isConfirmed);
 }
@@ -67,7 +73,13 @@ export async function promptDialog({
     cancelButtonText: cancelText,
     reverseButtons: true,
     confirmButtonColor: danger ? '#e11d48' : '#0d9488',
-    cancelButtonColor: '#64748b'
+    cancelButtonColor: '#64748b',
+    customClass: {
+      popup: 'w-[94vw] max-w-md rounded-2xl',
+      actions: 'flex flex-col sm:flex-row w-full gap-2 px-4 sm:px-0',
+      confirmButton: 'w-full sm:w-auto m-0 py-3 sm:py-2.5 touch-manipulation',
+      cancelButton: 'w-full sm:w-auto m-0 py-3 sm:py-2.5 touch-manipulation'
+    }
   });
   if (!res.isConfirmed) return null;
   return String(res.value || '');

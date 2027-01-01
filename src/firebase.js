@@ -19,6 +19,10 @@ const firebaseConfig = {
 };
 
 export const AUTH_EMAIL_DOMAIN = import.meta.env.VITE_AUTH_EMAIL_DOMAIN || 'rspon.local';
+export const APP_ENV =
+  import.meta.env.VITE_APP_ENV || (import.meta.env.DEV ? 'development' : 'production');
+export const isDevEnvironment = APP_ENV !== 'production';
+export const firebaseProjectId = firebaseConfig.projectId || '';
 const recaptchaSiteKey = import.meta.env.VITE_RECAPTCHA_V3_SITE_KEY || '';
 
 export const isFirebaseConfigured = Boolean(

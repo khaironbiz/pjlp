@@ -87,6 +87,21 @@ export function sanitizeText(str) {
   return String(str).trim();
 }
 
+export function normalizeWhatsAppNumber(raw) {
+  return String(raw || '').replace(/\D/g, '');
+}
+
+export function getWhatsAppUrl(raw) {
+  const digits = normalizeWhatsAppNumber(raw);
+  if (!digits) return '';
+  const intl = digits.startsWith('0')
+    ? `62${digits.slice(1)}`
+    : digits.startsWith('8')
+      ? `62${digits}`
+      : digits;
+  return `https://wa.me/${intl}`;
+}
+
 export function getStatusBadgeClass(status) {
   if (status === 'Closed' || status === 'Baik' || status === 'Bersih' || status === 'Aman' || status === 'Tidak Ada Kerusakan') {
     return 'badge-green';

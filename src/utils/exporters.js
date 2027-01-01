@@ -203,10 +203,12 @@ export function buildMissingReminderWhatsAppText({
   date,
   shiftCode,
   missingByShift,
+  draftByShift = {},
+  briefingStatusByShift = {},
   scheduledByShift = {}
 }) {
   const lines = [
-    `*PENGINGAT LAPORAN SUPERVISOR SHIFT*`,
+    `*PENGINGAT KEPATUHAN OPERASIONAL SHIFT (v2)*`,
     `Tanggal: ${formatDateID(date)}`
   ];
 
@@ -217,24 +219,43 @@ export function buildMissingReminderWhatsAppText({
   };
 
   const targetShifts = shiftCode === 'ALL' ? ['P', 'S', 'M'] : [shiftCode];
-  let totalMissing = 0;
+  let totalPending = 0;
 
   for (const code of targetShifts) {
-    const list = missingByShift[code] || [];
-    totalMissing += list.length;
+    const missingList = missingByShift[code] || [];
+    const draftList = draftByShift[code] || [];
+    const briefingStatus = briefingStatusByShift[code] || '';
+    totalPending += missingList.length + draftList.length;
+
     const spvNote = scheduledByShift[code] ? ` — Jaga: ${scheduledByShift[code]}` : '';
-    lines.push('', `*${shiftLabels[code]}${spvNote} — Belum Lapor (${list.length} ruangan):*`);
-    if (list.length === 0) {
-      lines.push('- Semua ruangan sudah melapor. Terima kasih!');
+    lines.push('', `*${shiftLabels[code]}${spvNote}*`);
+    if (briefingStatus) {
+      lines.push(`• Status Shift: ${briefingStatus}`);
+    }
+
+    if (missingList.length === 0 && draftList.length === 0) {
+      lines.push('• Inspeksi Ruangan: Semua ruangan sudah selesai diinspeksi. Terima kasih!');
     } else {
-      list.forEach((u, idx) => {
-        lines.push(`${idx + 1}. ${u.name}`);
-      });
+      if (missingList.length > 0) {
+        lines.push(`• Belum Diinspeksi (${missingList.length} ruangan):`);
+        missingList.forEach((u, idx) => {
+          lines.push(`  ${idx + 1}. ${u.name}`);
+        });
+      }
+      if (draftList.length > 0) {
+        lines.push(`• Masih Draft / Belum Diselesaikan (${draftList.length} ruangan):`);
+        draftList.forEach((u, idx) => {
+          lines.push(`  ${idx + 1}. ${u.name}`);
+        });
+      }
     }
   }
 
-  if (totalMissing > 0) {
-    lines.push('', 'Mohon kesediaan Supervisor terkait untuk segera melengkapi laporan shift. Terima kasih.');
+  if (totalPending > 0) {
+    lines.push(
+      '',
+      'Mohon kesediaan Supervisor terkait untuk segera melengkapi Briefing, Inspeksi Lapangan, dan Handover Shift. Terima kasih.'
+    );
   }
   return lines.join('\n');
 }
@@ -254,7 +275,7 @@ export function downloadJsonBackup(payload, filename = 'backup-laporan-superviso
 
 export function downloadUsersCsv(users, filename = 'daftar-users-pjlp.csv') {
   const rows = [
-    ['Nama Lengkap', 'Username', 'Email', 'NIP', 'Jenis Kelamin', 'Role', 'Ruangan', 'Status']
+    ['Nama Lengkap', 'Username', 'Email', 'NIP', 'Jenis Kelamin', 'Tanggal Lahir', 'Nomor WhatsApp', 'Role', 'Ruangan', 'Status']
   ];
   for (const u of users || []) {
     const roles = Array.isArray(u.roles) && u.roles.length > 0 ? u.roles : u.role ? [u.role] : [];
@@ -274,6 +295,8 @@ export function downloadUsersCsv(users, filename = 'daftar-users-pjlp.csv') {
       u.email || '',
       u.nip || '',
       u.gender || '',
+      u.birthDate || '',
+      u.whatsapp || '',
       roles.join('; '),
       hasAllUnits ? 'Semua Ruangan' : (u.units || []).join('; '),
       status
@@ -369,4 +392,94 @@ export function downloadDailyPlansCsv(plans, filename = 'rekap-kegiatan-pjlp.csv
     ]);
   }
   triggerCsvDownload(filename, rows);
+}
+
+export function downloadV2InspectionsCsv(
+  inspections,
+  dynamicRoles = [],
+  filename = 'rekap-inspeksi-shift-v2.csv'
+) {
+  const roleHeaders = dynamicRoles.map((r) => `Skor ${r.label} (%)`);
+  const rows = [
+    [
+      'Tanggal',
+      'Shift',
+      'Ruangan',
+      'Supervisor',
+      'Status Inspeksi',
+      'Verifikasi Ka.Ru',
+      'Skor Gabungan (%)',
+      ...roleHeaders,
+      'Temuan Kritis',
+      'Kondisi Sarpras',
+      'Catatan Handover'
+    ]
+  ];
+  for (const insp of inspections || []) {
+    const roleScores = dynamicRoles.map((r) => {
+      const ev = insp.serviceEvaluations?.[r.roleId];
+      if (!ev?.applicable || ev.scorePct === null || ev.scorePct === undefined) return '-';
+      return formatPct(ev.scorePct);
+    });
+    const karuStatus = insp.validation?.locked
+      ? `Disetujui (${insp.validation?.approvedByName || 'Ka.Ru'})`
+      : 'Menunggu Ka.Ru';
+    rows.push([
+      insp.date || '',
+      insp.shiftCode || '',
+      insp.unitName || insp.unitId || '',
+      insp.inspector?.name || '-',
+      insp.status === 'completed' ? 'Selesai' : 'Draft',
+      karuStatus,
+      insp.overallScorePct !== null && insp.overallScorePct !== undefined
+        ? formatPct(insp.overallScorePct)
+        : '-',
+      ...roleScores,
+      Number(insp.totalCriticalIssues || 0),
+      insp.facilitySummary?.condition || 'Normal',
+      insp.unitHandoverNote || ''
+    ]);
+  }
+  triggerCsvDownload(filename, rows);
+}
+
+export function downloadV2YearlyRecapCsv(monthlyRows, year, scopeLabel) {
+  const rows = [
+    [`REKAP OPERASIONAL SHIFT TAHUNAN ${year} — ${scopeLabel}`],
+    [],
+    [
+      'Bulan',
+      'Shift Briefing',
+      'Inspeksi Ruangan',
+      'Kunci Ka.Ru',
+      '% Kehadiran',
+      '% Grooming Rapi',
+      '% Atribut Lengkap',
+      'Rata-rata Skor Pelayanan (%)',
+      'Temuan Kritis',
+      'Total Insiden',
+      'Insiden Closed',
+      'Insiden Terbuka'
+    ]
+  ];
+  for (const m of monthlyRows || []) {
+    rows.push([
+      getMonthNameID(m.month),
+      m.totalBriefings,
+      m.totalInspections,
+      m.lockedInspections,
+      m.pctKehadiran !== null ? formatPct(m.pctKehadiran) : '-',
+      m.pctGrooming !== null ? formatPct(m.pctGrooming) : '-',
+      m.pctAtribut !== null ? formatPct(m.pctAtribut) : '-',
+      m.avgScorePct !== null ? formatPct(m.avgScorePct) : '-',
+      m.totalCriticals,
+      m.totalIncidents,
+      m.closedIncidents,
+      m.openIncidents
+    ]);
+  }
+  triggerCsvDownload(
+    `rekap-shift-tahunan-v2_${year}_${String(scopeLabel || 'all').replace(/\s+/g, '-').toLowerCase()}.csv`,
+    rows
+  );
 }

@@ -309,6 +309,7 @@ export async function saveDailyActivityPlan(
     note = '',
     realizationNote = '',
     roleExtras = {},
+    photoFileId = '',
     photoBase64 = '',
     photoName = '',
     status = 'planned'
@@ -378,7 +379,8 @@ export async function saveDailyActivityPlan(
     note: String(note || '').trim().slice(0, 500),
     realizationNote: String(realizationNote || '').trim().slice(0, 600),
     roleExtras: cleanExtras,
-    photoBase64: String(photoBase64 || ''),
+    photoFileId: String(photoFileId || '').trim(),
+    photoBase64: photoFileId ? '' : String(photoBase64 || ''),
     photoName: String(photoName || '').slice(0, 120),
     status: cleanStatus,
     ...(cleanStatus === 'submitted' ? { submittedAt: nowIso } : {}),

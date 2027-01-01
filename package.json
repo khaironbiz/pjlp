@@ -6,7 +6,15 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "build:dev": "vite build --mode development",
+    "build:prod": "vite build --mode production",
+    "deploy:dev": "npm run build:dev && firebase deploy -P dev",
+    "deploy:prod": "npm run build:prod && firebase deploy -P prod",
+    "deploy:dev:hosting": "npm run build:dev && firebase deploy --only hosting -P dev",
+    "deploy:prod:hosting": "npm run build:prod && firebase deploy --only hosting -P prod",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "test:watch": "vitest"
   },
   "dependencies": {
     "chart.js": "^4.4.7",
@@ -14,9 +22,12 @@
     "sweetalert2": "^11.27.1"
   },
   "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^5.1.1",
     "autoprefixer": "^10.4.20",
     "postcss": "^8.4.49",
+    "svelte": "^5.64.0",
     "tailwindcss": "^3.4.17",
-    "vite": "^6.1.0"
+    "vite": "^6.1.0",
+    "vitest": "^3.2.7"
   }
 }

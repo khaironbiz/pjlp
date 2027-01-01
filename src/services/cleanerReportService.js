@@ -256,6 +256,13 @@ export async function queryCleanerReports({
       let q;
       if (date) {
         q = query(collection(db, 'cleaner_reports'), where('date', '==', date));
+      } else if (year && month && unitId && unitId !== 'ALL') {
+        q = query(
+          collection(db, 'cleaner_reports'),
+          where('unitId', '==', unitId),
+          where('year', '==', Number(year)),
+          where('month', '==', Number(month))
+        );
       } else if (year && month) {
         q = query(
           collection(db, 'cleaner_reports'),

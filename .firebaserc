@@ -1,5 +1,7 @@
 {
   "projects": {
-    "default": "pjlp-d90a1"
+    "default": "pjlp-d90a1",
+    "prod": "pjlp-d90a1",
+    "dev": "pjlp-dev"
   }
 }

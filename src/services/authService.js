@@ -11,6 +11,7 @@ import { collection, deleteDoc, doc, getDoc, getDocs, serverTimestamp, setDoc } 
 import { AUTH_EMAIL_DOMAIN, auth, db, isFirebaseConfigured } from '../firebase.js';
 import { DEFAULT_UNITS } from '../data/defaultUnits.js';
 import { getCachedRolesList, roleHasPermission } from './roleService.js';
+import { normalizeWhatsAppNumber } from '../utils/format.js';
 
 const LOCAL_USERS_KEY = 'pjlp_local_users_v1';
 const LOCAL_SESSION_KEY = 'pjlp_local_session_v1';
@@ -327,6 +328,8 @@ async function resolveOrClaimUserProfile(fbUser) {
           email: emailLower,
           displayName: invite.displayName || fbUser.displayName || emailLower,
           nip: invite.nip || '',
+          ...(invite.birthDate ? { birthDate: invite.birthDate } : {}),
+          ...(invite.whatsapp ? { whatsapp: invite.whatsapp } : {}),
           role: roles[0],
           roles,
           units: Array.isArray(invite.units) ? invite.units : [],
@@ -410,10 +413,18 @@ function translateFirebaseAuthError(code) {
       return 'Jendela login Google ditutup sebelum selesai.';
     case 'auth/popup-blocked':
       return 'Popup login Google diblokir browser. Izinkan popup lalu coba lagi.';
+    case 'auth/cancelled-popup-request':
+      return 'Permintaan popup login Google dibatalkan karena ada jendela login lain yang masih terbuka.';
     case 'auth/operation-not-allowed':
       return 'Login dengan Google belum diaktifkan di Firebase Console (Authentication → Sign-in method → Google).';
+    case 'auth/unauthorized-domain':
+      return `Domain "${typeof window !== 'undefined' ? window.location.hostname : 'ini'}" belum diizinkan di Firebase Console (Authentication → Settings → Authorized domains).`;
+    case 'auth/firebase-app-check-token-is-invalid':
+      return 'Token Firebase App Check tidak valid. Pastikan VITE_RECAPTCHA_V3_SITE_KEY dan debug token local sudah dikonfigurasi.';
     default:
-      return 'Gagal login. Pastikan akun dan kredensial Anda benar.';
+      return import.meta.env.DEV && code
+        ? `Gagal login (${code}). Pastikan akun, domain, dan kredensial Anda benar.`
+        : 'Gagal login. Pastikan akun dan kredensial Anda benar.';
   }
 }
 
@@ -491,6 +502,9 @@ export async function loginWithGoogle() {
     }
     return res.user;
   } catch (err) {
+    if (import.meta.env.DEV) {
+      console.error('[Google Login Error]', err?.code, err?.message, err);
+    }
     if (err?.code?.startsWith('auth/')) {
       throw new Error(translateFirebaseAuthError(err.code));
     }
@@ -660,6 +674,8 @@ export async function listUsers({ forceRefresh = false } = {}) {
 export async function saveUserProfile(userPayload) {
   const cleanEmail = String(userPayload.email || '').trim().toLowerCase();
   const cleanNip = String(userPayload.nip || '').trim();
+  const cleanBirthDate = String(userPayload.birthDate || '').trim();
+  const cleanWhatsapp = normalizeWhatsAppNumber(userPayload.whatsapp);
   const cleanUsername =
     String(userPayload.username || '').trim().toLowerCase() ||
     (cleanEmail ? cleanEmail.split('@')[0] : '');
@@ -708,6 +724,8 @@ export async function saveUserProfile(userPayload) {
       email: cleanEmail,
       displayName: userPayload.displayName.trim(),
       nip: cleanNip,
+      ...(userPayload.birthDate !== undefined ? { birthDate: cleanBirthDate } : {}),
+      ...(userPayload.whatsapp !== undefined ? { whatsapp: cleanWhatsapp } : {}),
       role: roles[0],
       roles,
       units: Array.isArray(userPayload.units) ? userPayload.units : [],
@@ -762,6 +780,8 @@ export async function saveUserProfile(userPayload) {
       email: cleanEmail,
       displayName: userPayload.displayName.trim(),
       nip: cleanNip,
+      ...(userPayload.birthDate !== undefined ? { birthDate: cleanBirthDate } : {}),
+      ...(userPayload.whatsapp !== undefined ? { whatsapp: cleanWhatsapp } : {}),
       role: roles[0],
       roles,
       units: Array.isArray(userPayload.units) ? userPayload.units : [],
@@ -784,6 +804,8 @@ export async function saveUserProfile(userPayload) {
     password: userPayload.password,
     displayName: userPayload.displayName.trim(),
     nip: cleanNip,
+    birthDate: cleanBirthDate,
+    whatsapp: cleanWhatsapp,
     role: roles[0],
     roles,
     units: Array.isArray(userPayload.units) ? userPayload.units : [],

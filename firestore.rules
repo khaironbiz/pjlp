@@ -24,6 +24,19 @@ service cloud.firestore {
       return hasRole(['admin', 'manajemen'])
         || (isActiveUser() && unitId in userDoc().units);
     }
+    function isPjlpCoordinator() {
+      return hasRole(['manajemen'])
+        && exists(/databases/$(database)/documents/app_settings/institution_profile)
+        && 'pjlpCoordinator' in get(/databases/$(database)/documents/app_settings/institution_profile).data
+        && (
+          get(/databases/$(database)/documents/app_settings/institution_profile).data.pjlpCoordinator.uid == request.auth.uid
+          || (
+            'delegateUid' in get(/databases/$(database)/documents/app_settings/institution_profile).data.pjlpCoordinator
+            && get(/databases/$(database)/documents/app_settings/institution_profile).data.pjlpCoordinator.delegateUid != ''
+            && get(/databases/$(database)/documents/app_settings/institution_profile).data.pjlpCoordinator.delegateUid == request.auth.uid
+          )
+        );
+    }
     function authEmailLower() {
       return request.auth.token.email != null ? request.auth.token.email.lower() : '';
     }
@@ -33,6 +46,9 @@ service cloud.firestore {
     function regTokenPath(tokenId) {
       return /databases/$(database)/documents/registration_tokens/$(tokenId);
     }
+    function isRegTokenNotExpired(tokenData) {
+      return !('expiresAtTimestamp' in tokenData) || request.time < tokenData.expiresAtTimestamp;
+    }
 
     match /registration_tokens/{tokenId} {
       // Publik hanya bisa membaca 1 token spesifik (get) via link registrasi, tidak bisa list semua token
@@ -41,6 +57,7 @@ service cloud.firestore {
       allow update: if hasRole(['admin'])
         || (isSignedIn()
             && resource.data.active == true
+            && isRegTokenNotExpired(resource.data)
             && resource.data.usedCount < resource.data.quota
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['usedCount', 'updatedAt'])
             && request.resource.data.usedCount == resource.data.usedCount + 1);
@@ -75,6 +92,7 @@ service cloud.firestore {
             && request.resource.data.registrationTokenId is string
             && exists(regTokenPath(request.resource.data.registrationTokenId))
             && get(regTokenPath(request.resource.data.registrationTokenId)).data.active == true
+            && isRegTokenNotExpired(get(regTokenPath(request.resource.data.registrationTokenId)).data)
             && get(regTokenPath(request.resource.data.registrationTokenId)).data.usedCount < get(regTokenPath(request.resource.data.registrationTokenId)).data.quota
             && request.resource.data.requestedRole == get(regTokenPath(request.resource.data.registrationTokenId)).data.roleId);
       allow update, delete: if hasRole(['admin']);
@@ -134,7 +152,8 @@ service cloud.firestore {
     }
 
     match /app_settings/{docId} {
-      allow read: if isActiveUser();
+      allow get: if docId == 'institution_profile' || isActiveUser();
+      allow list: if isActiveUser();
       allow write: if hasRole(['admin']);
     }
 
@@ -166,11 +185,19 @@ service cloud.firestore {
       allow read: if (isActiveUser() && resource.data.uid == request.auth.uid)
         || hasRole(['admin', 'karu', 'manajemen', 'supervisor']);
       allow create: if hasRole(['admin'])
-        || (isActiveUser() && request.resource.data.uid == request.auth.uid);
+        || (isActiveUser()
+            && request.resource.data.uid == request.auth.uid
+            && request.resource.data.status in ['planned', 'draft_realization', 'submitted']);
       allow update: if hasRole(['admin', 'karu', 'supervisor'])
-        || (isActiveUser() && request.resource.data.uid == request.auth.uid);
+        || (isActiveUser()
+            && resource.data.uid == request.auth.uid
+            && resource.data.status != 'approved'
+            && request.resource.data.uid == resource.data.uid
+            && request.resource.data.status in ['planned', 'draft_realization', 'submitted']);
       allow delete: if hasRole(['admin'])
-        || (isActiveUser() && resource.data.uid == request.auth.uid);
+        || (isActiveUser()
+            && resource.data.uid == request.auth.uid
+            && resource.data.status != 'approved');
     }
 
     match /user_documents/{uid} {
@@ -217,9 +244,51 @@ service cloud.firestore {
       allow create: if hasRole(['admin'])
         || (isActiveUser() && request.resource.data.reportedBy.uid == request.auth.uid);
       allow update: if hasRole(['admin', 'supervisor', 'karu'])
+        || isPjlpCoordinator()
         || (isActiveUser()
             && resource.data.reportedBy.uid == request.auth.uid
             && resource.data.status == 'open');
+      allow delete: if hasRole(['admin']);
+    }
+
+    // ==================== V2: LAPORAN SUPERVISOR 3 TAHAP ====================
+
+    match /inspection_instruments/{roleId} {
+      allow read: if isActiveUser();
+      allow write: if hasRole(['admin']);
+    }
+
+    match /shift_briefings/{briefingId} {
+      allow read: if hasRole(['supervisor', 'karu', 'manajemen', 'admin']);
+      allow create: if hasRole(['supervisor', 'admin']);
+      allow update: if hasRole(['admin'])
+        || isPjlpCoordinator()
+        || (hasRole(['supervisor'])
+            && (!('handoverValidation' in resource.data) || resource.data.handoverValidation.locked != true));
+      allow delete: if hasRole(['admin']);
+    }
+
+    match /shift_incidents/{incidentId} {
+      allow read: if hasRole(['supervisor', 'manajemen', 'admin'])
+        || (hasRole(['karu']) && canAccessUnit(resource.data.unitId));
+      allow create: if hasRole(['supervisor', 'admin'])
+        || isPjlpCoordinator()
+        || (hasRole(['karu']) && canAccessUnit(request.resource.data.unitId));
+      allow update: if hasRole(['admin', 'supervisor'])
+        || isPjlpCoordinator()
+        || (hasRole(['karu']) && canAccessUnit(resource.data.unitId));
+      allow delete: if hasRole(['admin']);
+    }
+
+    match /field_inspections/{inspectionId} {
+      allow read: if hasRole(['supervisor', 'manajemen', 'admin'])
+        || (hasRole(['karu']) && canAccessUnit(resource.data.unitId));
+      allow create: if hasRole(['supervisor', 'admin'])
+        || (hasRole(['karu']) && canAccessUnit(request.resource.data.unitId));
+      allow update: if hasRole(['admin'])
+        || (hasRole(['karu']) && canAccessUnit(resource.data.unitId))
+        || (hasRole(['supervisor'])
+            && (!('validation' in resource.data) || resource.data.validation.locked != true));
       allow delete: if hasRole(['admin']);
     }
   }

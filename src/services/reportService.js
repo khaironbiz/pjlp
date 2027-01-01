@@ -11,13 +11,19 @@ import {
   where
 } from 'firebase/firestore';
 import { db, isFirebaseConfigured } from '../firebase.js';
-import { DEFAULT_UNITS, normalizeFloor } from '../data/defaultUnits.js';
+import {
+  DEFAULT_UNITS,
+  normalizeBuildingId,
+  normalizeFloor,
+  normalizeStaffingPlot
+} from '../data/defaultUnits.js';
 import { computeReportMetrics, normalizeSdmRow } from '../utils/kpi.js';
 import { formatDateID, getShiftLabel, getTodayISO } from '../utils/format.js';
 import { getShiftInputWindow, getShiftSchedules } from './adminService.js';
 import { isFullAccessRole } from './authService.js';
 import { attachFilesToEntity } from './fileService.js';
 import { getRosterByDate, getUserScheduledShifts } from './rosterService.js';
+import { getDynamicPjlpServiceRoles } from './roleService.js';
 
 const LOCAL_UNITS_KEY = 'pjlp_local_units_v1';
 const LOCAL_REPORTS_KEY = 'pjlp_local_reports_v1';
@@ -236,17 +242,36 @@ export async function getUnitConfigs() {
 
 export async function seedDefaultUnitsToFirestore() {
   if (!isFirebaseConfigured || !db) {
-    writeLocalUnits(DEFAULT_UNITS);
-    return DEFAULT_UNITS;
+    const existing = readLocalUnits();
+    const existingIds = new Set(existing.map((u) => u.unitId));
+    const toAdd = DEFAULT_UNITS.filter((u) => !existingIds.has(u.unitId));
+    const merged = [...existing, ...structuredClone(toAdd)];
+    if (toAdd.length > 0) {
+      writeLocalUnits(merged);
+    }
+    return {
+      units: merged,
+      addedCount: toAdd.length,
+      skippedCount: DEFAULT_UNITS.length - toAdd.length
+    };
   }
+  const existingSnap = await getDocs(collection(db, 'unit_configs'));
+  const existingIds = new Set(existingSnap.docs.map((d) => d.id));
+  let addedCount = 0;
   for (const unit of DEFAULT_UNITS) {
-    await setDoc(
-      doc(db, 'unit_configs', unit.unitId),
-      { ...unit, updatedAt: serverTimestamp() },
-      { merge: true }
-    );
+    if (existingIds.has(unit.unitId)) continue;
+    await setDoc(doc(db, 'unit_configs', unit.unitId), {
+      ...unit,
+      updatedAt: serverTimestamp()
+    });
+    addedCount += 1;
   }
-  return getUnitConfigs();
+  const units = await getUnitConfigs();
+  return {
+    units,
+    addedCount,
+    skippedCount: DEFAULT_UNITS.length - addedCount
+  };
 }
 
 export function normalizeCleanerLocations(rawLocations, unitId = 'unit') {
@@ -313,15 +338,14 @@ export async function saveUnitConfig(unitConfig) {
     name: unitConfig.name.trim(),
     group: String(unitConfig.group || 'Pelayanan Umum').trim(),
     installationId: String(unitConfig.installationId || '').trim(),
-    building: ['A', 'B', 'C'].includes(String(unitConfig.building || '').trim().toUpperCase())
-      ? String(unitConfig.building).trim().toUpperCase()
-      : '',
+    building: normalizeBuildingId(unitConfig.building),
     floor: normalizeFloor(unitConfig.floor) || null,
     active: unitConfig.active !== false,
     sdmCategories: Array.isArray(unitConfig.sdmCategories) && unitConfig.sdmCategories.length > 0
       ? unitConfig.sdmCategories
       : DEFAULT_UNITS[0].sdmCategories,
-    checklistItems: Array.isArray(unitConfig.checklistItems) ? unitConfig.checklistItems : []
+    checklistItems: Array.isArray(unitConfig.checklistItems) ? unitConfig.checklistItems : [],
+    staffingPlot: normalizeStaffingPlot(unitConfig.staffingPlot, getDynamicPjlpServiceRoles())
   };
   if (Array.isArray(unitConfig.cleanerLocations)) {
     payload.cleanerLocations = normalizeCleanerLocations(unitConfig.cleanerLocations, cleanId);

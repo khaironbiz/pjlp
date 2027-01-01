@@ -11,6 +11,11 @@ import {
   setDoc
 } from 'firebase/firestore';
 import { db, isFirebaseConfigured } from '../firebase.js';
+import {
+  DEFAULT_LOCATION_CONFIG,
+  normalizeLocationConfig,
+  setDynamicLocationConfig
+} from '../data/defaultUnits.js';
 import { ROSTER_ROLES } from './roleService.js';
 
 const LOCAL_ANNOUNCEMENT_KEY = 'pjlp_local_announcement_v1';
@@ -20,17 +25,52 @@ const LOCAL_SHIFT_SCHEDULE_KEY = 'pjlp_local_shift_schedules_v1';
 const LOCAL_ROLE_SHIFT_SCHEDULES_KEY = 'pjlp_local_role_shift_schedules_v1';
 const LOCAL_INSTITUTION_PROFILE_KEY = 'pjlp_local_institution_profile_v1';
 const LOCAL_HOLIDAYS_KEY = 'pjlp_local_holidays_v1';
+const LOCAL_LOCATION_CONFIG_KEY = 'pjlp_local_location_config_v1';
 
 export const DEFAULT_INSTITUTION_PROFILE = {
+  appName: 'Sistem Manajemen Kinerja PJLP',
   institutionName: 'Rumah Sakit Pusat Otak Nasional',
   unitSubtitle: 'Sistem Pelaporan Operasional Multi-Ruangan PJLP',
+  logoUrl: '',
   address: '',
   contact: '',
   signatoryTitle: 'Koordinator / Ka.Ru',
   signatoryName: '',
   signatoryNip: '',
-  printFooterNote: ''
+  printFooterNote: '',
+  pjlpCoordinator: {
+    uid: '',
+    name: '',
+    nip: '',
+    title: 'Koordinator PJLP',
+    delegateUid: '',
+    delegateName: ''
+  }
 };
+
+export function normalizePjlpCoordinator(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  return {
+    uid: String(src.uid || '').trim(),
+    name: String(src.name || '').trim(),
+    nip: String(src.nip || '').trim(),
+    title: String(src.title || '').trim() || 'Koordinator PJLP',
+    delegateUid: String(src.delegateUid || '').trim(),
+    delegateName: String(src.delegateName || '').trim()
+  };
+}
+
+export function isUserPjlpCoordinator(user, profile = null) {
+  if (!user?.uid) return false;
+  const roles = Array.isArray(user.roles) && user.roles.length > 0 ? user.roles : [user.role];
+  if (!roles.includes('manajemen')) return false;
+  const prof = profile || getCachedInstitutionProfileSync();
+  const coord = normalizePjlpCoordinator(prof?.pjlpCoordinator);
+  return Boolean(
+    (coord.uid && coord.uid === user.uid) ||
+      (coord.delegateUid && coord.delegateUid === user.uid)
+  );
+}
 
 let cachedClientIp = null;
 
@@ -700,6 +740,59 @@ export async function getBackupRestoreHistory(maxItems = 100, { forceRefresh = f
   return storedItems.slice(0, maxItems);
 }
 
+export function getCachedInstitutionProfileSync() {
+  const mem = getCachedSetting('institution_profile');
+  if (mem) return mem;
+  try {
+    const raw = localStorage.getItem(LOCAL_INSTITUTION_PROFILE_KEY);
+    if (raw) {
+      return { ...DEFAULT_INSTITUTION_PROFILE, ...JSON.parse(raw) };
+    }
+  } catch {
+    // Abaikan
+  }
+  return { ...DEFAULT_INSTITUTION_PROFILE };
+}
+
+export function compressLogoImageToDataUrl(file, maxSize = 256) {
+  return new Promise((resolve, reject) => {
+    if (!file) {
+      reject(new Error('File logo tidak ditemukan.'));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Gagal membaca file logo.'));
+    reader.onload = () => {
+      const src = String(reader.result || '');
+      const img = new Image();
+      img.onerror = () => reject(new Error('File logo bukan gambar yang valid.'));
+      img.onload = () => {
+        const ratio = Math.min(1, maxSize / Math.max(img.width || 1, img.height || 1));
+        const width = Math.max(1, Math.round((img.width || maxSize) * ratio));
+        const height = Math.max(1, Math.round((img.height || maxSize) * ratio));
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        ctx.clearRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+
+        // Gunakan PNG agar transparansi logo tetap terjaga; fallback ke WebP jika terlalu besar
+        let dataUrl = canvas.toDataURL('image/png');
+        if (dataUrl.length > 260_000) {
+          dataUrl = canvas.toDataURL('image/webp', 0.85);
+        }
+        if (dataUrl.length > 350_000) {
+          dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+        }
+        resolve(dataUrl);
+      };
+      img.src = src;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 export async function getInstitutionProfile({ forceRefresh = false } = {}) {
   if (!forceRefresh) {
     const cached = getCachedSetting('institution_profile');
@@ -708,33 +801,38 @@ export async function getInstitutionProfile({ forceRefresh = false } = {}) {
   if (isFirebaseConfigured && db) {
     try {
       const snap = await getDoc(doc(db, 'app_settings', 'institution_profile'));
-      const val = snap.exists() ? { ...DEFAULT_INSTITUTION_PROFILE, ...snap.data() } : { ...DEFAULT_INSTITUTION_PROFILE };
+      const val = snap.exists()
+        ? { ...DEFAULT_INSTITUTION_PROFILE, ...snap.data() }
+        : { ...DEFAULT_INSTITUTION_PROFILE };
       setCachedSetting('institution_profile', val);
+      try {
+        localStorage.setItem(LOCAL_INSTITUTION_PROFILE_KEY, JSON.stringify(val));
+      } catch {
+        // Abaikan jika localStorage penuh
+      }
       return val;
     } catch {
-      return { ...DEFAULT_INSTITUTION_PROFILE };
+      return getCachedInstitutionProfileSync();
     }
   }
-  try {
-    const raw = localStorage.getItem(LOCAL_INSTITUTION_PROFILE_KEY);
-    const val = raw ? { ...DEFAULT_INSTITUTION_PROFILE, ...JSON.parse(raw) } : { ...DEFAULT_INSTITUTION_PROFILE };
-    setCachedSetting('institution_profile', val);
-    return val;
-  } catch {
-    return { ...DEFAULT_INSTITUTION_PROFILE };
-  }
+  const val = getCachedInstitutionProfileSync();
+  setCachedSetting('institution_profile', val);
+  return val;
 }
 
 export async function saveInstitutionProfile(profile, currentUser) {
   const payload = {
+    appName: String(profile?.appName || '').trim() || DEFAULT_INSTITUTION_PROFILE.appName,
     institutionName: String(profile?.institutionName || '').trim() || DEFAULT_INSTITUTION_PROFILE.institutionName,
     unitSubtitle: String(profile?.unitSubtitle || '').trim() || DEFAULT_INSTITUTION_PROFILE.unitSubtitle,
+    logoUrl: String(profile?.logoUrl || '').trim(),
     address: String(profile?.address || '').trim(),
     contact: String(profile?.contact || '').trim(),
     signatoryTitle: String(profile?.signatoryTitle || '').trim() || DEFAULT_INSTITUTION_PROFILE.signatoryTitle,
     signatoryName: String(profile?.signatoryName || '').trim(),
     signatoryNip: String(profile?.signatoryNip || '').trim(),
     printFooterNote: String(profile?.printFooterNote || '').trim(),
+    pjlpCoordinator: normalizePjlpCoordinator(profile?.pjlpCoordinator),
     updatedBy: currentUser?.displayName || currentUser?.username || 'Admin',
     updatedAt: new Date().toISOString()
   };
@@ -746,12 +844,80 @@ export async function saveInstitutionProfile(profile, currentUser) {
       { merge: true }
     );
     setCachedSetting('institution_profile', payload);
+    try {
+      localStorage.setItem(LOCAL_INSTITUTION_PROFILE_KEY, JSON.stringify(payload));
+    } catch {
+      // Abaikan
+    }
     return payload;
   }
 
   localStorage.setItem(LOCAL_INSTITUTION_PROFILE_KEY, JSON.stringify(payload));
   setCachedSetting('institution_profile', payload);
   return payload;
+}
+
+export async function getLocationConfig({ forceRefresh = false } = {}) {
+  if (!forceRefresh) {
+    const cached = getCachedSetting('location_config');
+    if (cached) {
+      setDynamicLocationConfig(cached);
+      return cached;
+    }
+  }
+  if (isFirebaseConfigured && db) {
+    try {
+      const snap = await getDoc(doc(db, 'app_settings', 'location_config'));
+      const val = normalizeLocationConfig(snap.exists() ? snap.data() : DEFAULT_LOCATION_CONFIG);
+      setDynamicLocationConfig(val);
+      setCachedSetting('location_config', val);
+      try {
+        localStorage.setItem(LOCAL_LOCATION_CONFIG_KEY, JSON.stringify(val));
+      } catch {
+        // Abaikan
+      }
+      return val;
+    } catch {
+      const fallback = normalizeLocationConfig(DEFAULT_LOCATION_CONFIG);
+      setDynamicLocationConfig(fallback);
+      return fallback;
+    }
+  }
+  try {
+    const raw = localStorage.getItem(LOCAL_LOCATION_CONFIG_KEY);
+    const val = normalizeLocationConfig(raw ? JSON.parse(raw) : DEFAULT_LOCATION_CONFIG);
+    setDynamicLocationConfig(val);
+    setCachedSetting('location_config', val);
+    return val;
+  } catch {
+    const fallback = normalizeLocationConfig(DEFAULT_LOCATION_CONFIG);
+    setDynamicLocationConfig(fallback);
+    return fallback;
+  }
+}
+
+export async function saveLocationConfig(config, currentUser) {
+  const normalized = normalizeLocationConfig(config);
+  const payload = {
+    buildings: normalized.buildings,
+    floors: normalized.floors,
+    updatedBy: currentUser?.displayName || currentUser?.username || 'Admin',
+    updatedAt: new Date().toISOString()
+  };
+
+  if (isFirebaseConfigured && db) {
+    await setDoc(
+      doc(db, 'app_settings', 'location_config'),
+      { ...payload, serverUpdatedAt: serverTimestamp() },
+      { merge: true }
+    );
+  } else {
+    localStorage.setItem(LOCAL_LOCATION_CONFIG_KEY, JSON.stringify(payload));
+  }
+
+  setDynamicLocationConfig(normalized);
+  setCachedSetting('location_config', normalized);
+  return normalized;
 }
 
 export function getDefaultIndonesiaHolidays(year) {
@@ -832,22 +998,34 @@ export async function getExtraBackupCollections() {
     daily_activity_plans: [],
     registration_tokens: [],
     cleaner_reports: [],
-    facility_issues: []
+    facility_issues: [],
+    shift_briefings: [],
+    field_inspections: [],
+    shift_incidents: [],
+    inspection_instruments: []
   };
 
   if (isFirebaseConfigured && db) {
-    const [rtSnap, dapSnap, tokSnap, crSnap, fiSnap] = await Promise.all([
+    const [rtSnap, dapSnap, tokSnap, crSnap, fiSnap, sbSnap, finspSnap, siSnap, instSnap] = await Promise.all([
       getDocs(collection(db, 'role_tasks')).catch(() => null),
       getDocs(collection(db, 'daily_activity_plans')).catch(() => null),
       getDocs(collection(db, 'registration_tokens')).catch(() => null),
       getDocs(collection(db, 'cleaner_reports')).catch(() => null),
-      getDocs(collection(db, 'facility_issues')).catch(() => null)
+      getDocs(collection(db, 'facility_issues')).catch(() => null),
+      getDocs(collection(db, 'shift_briefings')).catch(() => null),
+      getDocs(collection(db, 'field_inspections')).catch(() => null),
+      getDocs(collection(db, 'shift_incidents')).catch(() => null),
+      getDocs(collection(db, 'inspection_instruments')).catch(() => null)
     ]);
     if (rtSnap) result.role_tasks = rtSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
     if (dapSnap) result.daily_activity_plans = dapSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
     if (tokSnap) result.registration_tokens = tokSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
     if (crSnap) result.cleaner_reports = crSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
     if (fiSnap) result.facility_issues = fiSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    if (sbSnap) result.shift_briefings = sbSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    if (finspSnap) result.field_inspections = finspSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    if (siSnap) result.shift_incidents = siSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    if (instSnap) result.inspection_instruments = instSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
     return result;
   }
 
@@ -866,7 +1044,7 @@ export async function getExtraBackupCollections() {
     result.daily_activity_plans = [];
   }
   try {
-    const rawToks = localStorage.getItem('pjlp_local_registration_tokens_v1');
+    const rawToks = localStorage.getItem('pjlp_local_reg_tokens_v1');
     const parsedToks = rawToks ? JSON.parse(rawToks) : [];
     result.registration_tokens = Array.isArray(parsedToks) ? parsedToks : [];
   } catch {
@@ -886,6 +1064,34 @@ export async function getExtraBackupCollections() {
   } catch {
     result.facility_issues = [];
   }
+  try {
+    const rawSb = localStorage.getItem('pjlp_local_briefings_v1');
+    const parsedSb = rawSb ? JSON.parse(rawSb) : {};
+    result.shift_briefings = Object.entries(parsedSb || {}).map(([id, val]) => ({ id, ...(val || {}) }));
+  } catch {
+    result.shift_briefings = [];
+  }
+  try {
+    const rawFinsp = localStorage.getItem('pjlp_local_field_inspections_v1');
+    const parsedFinsp = rawFinsp ? JSON.parse(rawFinsp) : {};
+    result.field_inspections = Object.entries(parsedFinsp || {}).map(([id, val]) => ({ id, ...(val || {}) }));
+  } catch {
+    result.field_inspections = [];
+  }
+  try {
+    const rawSi = localStorage.getItem('pjlp_local_shift_incidents_v1');
+    const parsedSi = rawSi ? JSON.parse(rawSi) : {};
+    result.shift_incidents = Object.entries(parsedSi || {}).map(([id, val]) => ({ id, ...(val || {}) }));
+  } catch {
+    result.shift_incidents = [];
+  }
+  try {
+    const rawInst = localStorage.getItem('pjlp_local_instruments_v1');
+    const parsedInst = rawInst ? JSON.parse(rawInst) : {};
+    result.inspection_instruments = Object.entries(parsedInst || {}).map(([id, val]) => ({ id, ...(val || {}) }));
+  } catch {
+    result.inspection_instruments = [];
+  }
   return result;
 }
 
@@ -902,6 +1108,12 @@ export async function restoreSystemBackup(payload, currentUser, helpers = {}) {
     rosters: 0,
     roleTasks: 0,
     dailyPlans: 0,
+    cleanerReports: 0,
+    facilityIssues: 0,
+    shiftBriefings: 0,
+    fieldInspections: 0,
+    shiftIncidents: 0,
+    inspectionInstruments: 0,
     tokens: 0,
     settings: 0
   };
@@ -1010,7 +1222,7 @@ export async function restoreSystemBackup(payload, currentUser, helpers = {}) {
         summary.dailyPlans += 1;
       }
     } else {
-      const key = 'pjlp_local_daily_activity_plans_v1';
+      const key = 'pjlp_local_daily_plans_v1';
       let map = {};
       try {
         map = JSON.parse(localStorage.getItem(key) || '{}') || {};
@@ -1092,32 +1304,95 @@ export async function restoreSystemBackup(payload, currentUser, helpers = {}) {
   if (Array.isArray(payload.registration_tokens) && payload.registration_tokens.length > 0) {
     if (isFirebaseConfigured && db) {
       for (const tok of payload.registration_tokens) {
-        const docId = tok?.tokenId || tok?.id;
+        const docId = tok?.token || tok?.tokenId || tok?.id;
         if (!docId) continue;
-        const { id: _id, serverUpdatedAt: _su, ...clean } = tok;
+        const { id: _id, serverUpdatedAt: _su, serverCreatedAt: _sc, ...clean } = tok;
         await setDoc(
           doc(db, 'registration_tokens', docId),
-          { ...clean, serverUpdatedAt: serverTimestamp() },
+          { ...clean, token: clean.token || docId, serverUpdatedAt: serverTimestamp() },
           { merge: true }
         );
         summary.tokens += 1;
       }
     } else {
-      const key = 'pjlp_local_registration_tokens_v1';
+      const key = 'pjlp_local_reg_tokens_v1';
       let existing = [];
       try {
         existing = JSON.parse(localStorage.getItem(key) || '[]') || [];
       } catch {
         existing = [];
       }
-      const byId = new Map(existing.map((t) => [t.tokenId || t.id, t]));
+      const byId = new Map(existing.map((t) => [t.token || t.tokenId || t.id, t]));
       for (const tok of payload.registration_tokens) {
-        const docId = tok?.tokenId || tok?.id;
+        const docId = tok?.token || tok?.tokenId || tok?.id;
         if (!docId) continue;
-        byId.set(docId, tok);
+        byId.set(docId, { ...tok, token: tok.token || docId });
         summary.tokens += 1;
       }
       localStorage.setItem(key, JSON.stringify(Array.from(byId.values())));
+    }
+  }
+
+  const v2Collections = [
+    {
+      payloadKey: 'shift_briefings',
+      collectionName: 'shift_briefings',
+      localKey: 'pjlp_local_briefings_v1',
+      idField: 'briefingId',
+      summaryKey: 'shiftBriefings'
+    },
+    {
+      payloadKey: 'field_inspections',
+      collectionName: 'field_inspections',
+      localKey: 'pjlp_local_field_inspections_v1',
+      idField: 'inspectionId',
+      summaryKey: 'fieldInspections'
+    },
+    {
+      payloadKey: 'shift_incidents',
+      collectionName: 'shift_incidents',
+      localKey: 'pjlp_local_shift_incidents_v1',
+      idField: 'incidentId',
+      summaryKey: 'shiftIncidents'
+    },
+    {
+      payloadKey: 'inspection_instruments',
+      collectionName: 'inspection_instruments',
+      localKey: 'pjlp_local_instruments_v1',
+      idField: 'roleId',
+      summaryKey: 'inspectionInstruments'
+    }
+  ];
+
+  for (const cfg of v2Collections) {
+    const rows = payload[cfg.payloadKey];
+    if (!Array.isArray(rows) || rows.length === 0) continue;
+    if (isFirebaseConfigured && db) {
+      for (const item of rows) {
+        const docId = item?.[cfg.idField] || item?.id;
+        if (!docId) continue;
+        const { id: _id, serverUpdatedAt: _su, serverCreatedAt: _sc, ...clean } = item;
+        await setDoc(
+          doc(db, cfg.collectionName, docId),
+          { ...clean, serverUpdatedAt: serverTimestamp() },
+          { merge: true }
+        );
+        summary[cfg.summaryKey] += 1;
+      }
+    } else {
+      let map = {};
+      try {
+        map = JSON.parse(localStorage.getItem(cfg.localKey) || '{}') || {};
+      } catch {
+        map = {};
+      }
+      for (const item of rows) {
+        const docId = item?.[cfg.idField] || item?.id;
+        if (!docId) continue;
+        map[docId] = item;
+        summary[cfg.summaryKey] += 1;
+      }
+      localStorage.setItem(cfg.localKey, JSON.stringify(map));
     }
   }
 
@@ -1136,6 +1411,10 @@ export async function restoreSystemBackup(payload, currentUser, helpers = {}) {
   }
   if (settings.institution_profile) {
     await saveInstitutionProfile(settings.institution_profile, currentUser);
+    summary.settings += 1;
+  }
+  if (settings.location_config) {
+    await saveLocationConfig(settings.location_config, currentUser);
     summary.settings += 1;
   }
   if (Array.isArray(settings.holidays)) {

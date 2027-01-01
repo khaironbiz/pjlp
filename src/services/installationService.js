@@ -55,17 +55,38 @@ export async function getInstallations() {
 
 export async function seedDefaultInstallationsToFirestore() {
   if (!isFirebaseConfigured || !db) {
-    writeLocalInstallations(DEFAULT_INSTALLATIONS);
-    return structuredClone(DEFAULT_INSTALLATIONS);
-  }
-  for (const inst of DEFAULT_INSTALLATIONS) {
-    await setDoc(
-      doc(db, 'installations', inst.installationId),
-      { ...inst, updatedAt: serverTimestamp() },
-      { merge: true }
+    const existing = readLocalInstallations();
+    const existingIds = new Set(existing.map((i) => i.installationId));
+    const toAdd = DEFAULT_INSTALLATIONS.filter((i) => !existingIds.has(i.installationId));
+    const merged = [...existing, ...structuredClone(toAdd)].sort((a, b) =>
+      String(a.name || '').localeCompare(String(b.name || ''), 'id')
     );
+    if (toAdd.length > 0) {
+      writeLocalInstallations(merged);
+    }
+    return {
+      installations: merged,
+      addedCount: toAdd.length,
+      skippedCount: DEFAULT_INSTALLATIONS.length - toAdd.length
+    };
   }
-  return getInstallations();
+  const existingSnap = await getDocs(collection(db, 'installations'));
+  const existingIds = new Set(existingSnap.docs.map((d) => d.id));
+  let addedCount = 0;
+  for (const inst of DEFAULT_INSTALLATIONS) {
+    if (existingIds.has(inst.installationId)) continue;
+    await setDoc(doc(db, 'installations', inst.installationId), {
+      ...inst,
+      updatedAt: serverTimestamp()
+    });
+    addedCount += 1;
+  }
+  const installations = await getInstallations();
+  return {
+    installations,
+    addedCount,
+    skippedCount: DEFAULT_INSTALLATIONS.length - addedCount
+  };
 }
 
 export async function saveInstallation(input) {

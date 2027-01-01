@@ -1,5 +1,6 @@
-import { createUserWithEmailAndPassword, signOut } from 'firebase/auth';
+import { createUserWithEmailAndPassword, deleteUser, signOut } from 'firebase/auth';
 import {
+  Timestamp,
   collection,
   deleteDoc,
   doc,
@@ -15,6 +16,7 @@ import {
 import { auth, db, isFirebaseConfigured } from '../firebase.js';
 import { invalidateUsersCache, setRegistrationInProgress } from './authService.js';
 import { getCachedRolesList, getRoleConfig } from './roleService.js';
+import { normalizeWhatsAppNumber } from '../utils/format.js';
 
 const LOCAL_TOKENS_KEY = 'pjlp_local_reg_tokens_v1';
 const LOCAL_USERS_KEY = 'pjlp_local_users_v1';
@@ -214,6 +216,7 @@ export async function createRegistrationToken(
   if (isFirebaseConfigured && db) {
     await setDoc(doc(db, 'registration_tokens', tokenCode), {
       ...payload,
+      expiresAtTimestamp: Timestamp.fromMillis(expMs),
       serverCreatedAt: serverTimestamp(),
       serverUpdatedAt: serverTimestamp()
     });
@@ -285,6 +288,8 @@ export async function registerUserWithToken({
   lastName = '',
   nip = '',
   gender,
+  birthDate,
+  whatsapp,
   email,
   password
 }) {
@@ -293,12 +298,24 @@ export async function registerUserWithToken({
   const cleanLast = String(lastName || '').trim();
   const cleanNip = String(nip || '').trim();
   const cleanGender = String(gender || '').trim();
+  const cleanBirthDate = String(birthDate || '').trim();
+  const cleanWhatsapp = normalizeWhatsAppNumber(whatsapp);
   const cleanEmail = String(email || '').trim().toLowerCase();
   const cleanPass = String(password || '');
 
   if (!cleanToken) throw new Error('Token registrasi tidak ditemukan.');
   if (!cleanFirst) throw new Error('Nama Depan wajib diisi.');
   if (!cleanGender) throw new Error('Gender wajib dipilih.');
+  if (!cleanBirthDate || !/^\d{4}-\d{2}-\d{2}$/.test(cleanBirthDate)) {
+    throw new Error('Tanggal Lahir wajib diisi dengan format yang valid.');
+  }
+  const birthMs = Date.parse(`${cleanBirthDate}T00:00:00`);
+  if (!Number.isFinite(birthMs) || birthMs > Date.now()) {
+    throw new Error('Tanggal Lahir tidak valid.');
+  }
+  if (!cleanWhatsapp || cleanWhatsapp.length < 9 || cleanWhatsapp.length > 15) {
+    throw new Error('Nomor WhatsApp wajib diisi dengan nomor yang valid (9–15 digit).');
+  }
   if (!cleanEmail || !cleanEmail.includes('@')) throw new Error('Email valid wajib diisi.');
   if (!cleanPass || cleanPass.length < 6) throw new Error('Password wajib diisi minimal 6 karakter.');
 
@@ -329,6 +346,8 @@ export async function registerUserWithToken({
     displayName,
     nip: cleanNip,
     gender: cleanGender,
+    birthDate: cleanBirthDate,
+    whatsapp: cleanWhatsapp,
     role: 'guest',
     roles: ['guest'],
     requestedRole: tokenDoc.roleId,
@@ -368,7 +387,14 @@ export async function registerUserWithToken({
 
         return { uid: cred.user.uid, ...userProfile };
       } catch (err) {
-        // Rollback auth session jika penulisan Firestore gagal
+        // Rollback akun Auth & session jika penulisan Firestore gagal agar email tidak tersangkut already-in-use
+        try {
+          if (cred?.user) {
+            await deleteUser(cred.user);
+          }
+        } catch {
+          // Abaikan jika gagal hapus user Auth, lanjutkan signOut
+        }
         try {
           await signOut(auth);
         } catch {

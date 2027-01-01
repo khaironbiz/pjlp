@@ -1,0 +1,307 @@
+<script>
+  import { untrack } from 'svelte';
+  import {
+    DEFAULT_ROLE_SHIFT_LIST,
+    computeShiftDurations,
+    formatHoursID,
+    getRoleShiftSchedules,
+    getShiftsForRole
+  } from '../../services/adminService.js';
+  import {
+    canAccessAdminPanel,
+    canManageRoster,
+    canViewAllSupervisors,
+    userHasAnyRole
+  } from '../../services/authService.js';
+  import { getMonthlyRosters } from '../../services/rosterService.js';
+  import { MONTH_NAMES_ID, getTodayISO } from '../../utils/format.js';
+  import MyRosterSection from './MyRosterSection.svelte';
+  import RosterByDateSection from './RosterByDateSection.svelte';
+  import RosterBySdmSection from './RosterBySdmSection.svelte';
+  import RosterWorkHoursSection from './RosterWorkHoursSection.svelte';
+  import SupervisorDutyCard from './SupervisorDutyCard.svelte';
+  import { getDynamicRosterRoles, getRosterRoleMeta } from './rosterHelpers.js';
+
+  let { state: appState, callbacks } = $props();
+
+  const todayISO = getTodayISO();
+  const [initY, initM] = todayISO.split('-').map(Number);
+  const years = [initY - 1, initY, initY + 1, initY + 2];
+
+  let currentUser = $derived(appState.currentUser);
+  let users = $derived(appState.users || []);
+  let units = $derived(appState.units || []);
+  let holidays = $derived(appState.holidays || []);
+
+  let canEdit = $derived(canManageRoster(currentUser));
+  let isPersonalRosterOnly = $derived(
+    !canEdit && !canViewAllSupervisors(currentUser) && !userHasAnyRole(currentUser, ['supervisor'])
+  );
+  let activeUnits = $derived(units.filter((u) => u.active !== false));
+  let unitNamesMap = $derived(Object.fromEntries(activeUnits.map((u) => [u.unitId, u.name])));
+  let userNameByUid = $derived(
+    Object.fromEntries(users.map((u) => [u.uid, u.displayName || u.username || '']))
+  );
+  let rosterRoles = $derived(getDynamicRosterRoles());
+
+  function getUsersForRole(roleId) {
+    return users
+      .filter((u) => userHasAnyRole(u, [roleId]))
+      .map((u) => ({
+        uid: u.uid,
+        name: u.displayName || u.username || u.uid
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name, 'id'));
+  }
+
+  let rosterRole = $state(
+    untrack(() => {
+      const u = appState.currentUser;
+      const roles = getDynamicRosterRoles();
+      if (canManageRoster(u) || canViewAllSupervisors(u)) return 'supervisor';
+      const matched = roles.find((r) => userHasAnyRole(u, [r.roleId]));
+      return matched ? matched.roleId : 'supervisor';
+    })
+  );
+  let mode = $state('by-date'); // 'by-date' | 'by-sdm' | 'work-hours'
+  let year = $state(initY);
+  let month = $state(initM);
+
+  let loading = $state(true);
+  let loadError = $state('');
+  let rosterMap = $state({});
+  let roleShiftSchedules = $state({});
+  let activeShifts = $state(DEFAULT_ROLE_SHIFT_LIST);
+  let dutyRefreshTrigger = $state(0);
+
+  let roleMeta = $derived(getRosterRoleMeta(rosterRole, rosterRoles));
+  let roleUsers = $derived(getUsersForRole(rosterRole));
+
+  async function loadMonthData() {
+    if (isPersonalRosterOnly) return;
+    loading = true;
+    loadError = '';
+    try {
+      const [allRoleScheds, monthMap] = await Promise.all([
+        getRoleShiftSchedules(),
+        getMonthlyRosters(year, month, rosterRole)
+      ]);
+      roleShiftSchedules = allRoleScheds || {};
+      activeShifts = getShiftsForRole(rosterRole, roleShiftSchedules);
+      rosterMap = monthMap || {};
+    } catch (err) {
+      loadError = err?.message || 'Gagal memuat roster jaga.';
+    } finally {
+      loading = false;
+    }
+  }
+
+  $effect(() => {
+    void isPersonalRosterOnly;
+    void rosterRole;
+    void year;
+    void month;
+    untrack(() => loadMonthData());
+  });
+
+  function handleRosterSaved(dateIso, savedDoc) {
+    rosterMap = { ...rosterMap, [dateIso]: savedDoc };
+    if (rosterRole === 'supervisor') {
+      dutyRefreshTrigger += 1;
+    }
+  }
+
+  function handleRosterDeleted(dateIso) {
+    const next = { ...rosterMap };
+    delete next[dateIso];
+    rosterMap = next;
+    if (rosterRole === 'supervisor') {
+      dutyRefreshTrigger += 1;
+    }
+  }
+</script>
+
+{#if isPersonalRosterOnly}
+  <MyRosterSection state={appState} {callbacks} />
+{:else}
+  <div class="space-y-4">
+    <!-- Tab Kategori Role (Horizontal Scroll Mobile-First) -->
+    <div class="card p-3 bg-white border-slate-200 no-print">
+      <div
+        class="flex gap-1.5 overflow-x-auto flex-nowrap sm:flex-wrap -mx-1 px-1 pb-0.5"
+        role="tablist"
+        aria-label="Kategori Role Roster"
+      >
+        {#each rosterRoles as r (r.roleId)}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={r.roleId === rosterRole}
+            onclick={() => (rosterRole = r.roleId)}
+            class="whitespace-nowrap shrink-0 touch-manipulation rounded-lg px-3 py-2 text-xs sm:text-sm font-semibold transition-colors {r.roleId === rosterRole
+              ? 'bg-teal-700 text-white shadow-sm'
+              : 'bg-slate-100 text-slate-700 hover:bg-slate-200'}"
+          >
+            Roster {r.label}
+            <span class="ml-1 text-[10px] {r.roleId === rosterRole ? 'text-teal-100' : 'text-slate-400'}">
+              ({getUsersForRole(r.roleId).length})
+            </span>
+          </button>
+        {/each}
+      </div>
+    </div>
+
+    <!-- Strip Jam Jaga Role -->
+    <div class="card p-3 bg-slate-50 border-slate-200 no-print">
+      <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-700">
+          <span class="font-bold text-slate-800">Jam Jaga {roleMeta.label}:</span>
+          {#each activeShifts as s (s.code)}
+            <span>
+              <strong>{s.label}</strong> {s.start}–{s.end}
+              <span class="text-teal-700">
+                (Kerja {formatHoursID(computeShiftDurations(s).grossHours)} | Efektif {formatHoursID(computeShiftDurations(s).effectiveHours)})
+              </span>
+            </span>
+          {/each}
+        </div>
+        {#if canAccessAdminPanel(currentUser)}
+          <button
+            type="button"
+            onclick={() => callbacks.onNavigate('admin_data', { subTab: 'shifts', roleId: rosterRole })}
+            class="text-teal-700 font-semibold hover:underline shrink-0 touch-manipulation py-1"
+          >
+            Atur Shift {roleMeta.label} →
+          </button>
+        {/if}
+      </div>
+    </div>
+
+    <!-- Toolbar Mode & Periode -->
+    <div class="card p-4 flex flex-wrap items-end justify-between gap-3 no-print">
+      <div class="flex flex-wrap items-end gap-3 w-full sm:w-auto">
+        <div class="w-full sm:w-auto">
+          <span class="label-field">Tampilan Roster</span>
+          <div class="flex overflow-x-auto flex-nowrap rounded-lg border border-slate-300 bg-slate-50">
+            <button
+              type="button"
+              onclick={() => (mode = 'by-date')}
+              class="whitespace-nowrap shrink-0 flex-1 sm:flex-initial px-3 py-2 text-xs font-semibold touch-manipulation {mode === 'by-date'
+                ? 'bg-teal-600 text-white'
+                : 'text-slate-600 hover:bg-slate-100'}"
+            >
+              Berdasarkan Tanggal
+            </button>
+            <button
+              type="button"
+              onclick={() => (mode = 'by-sdm')}
+              class="whitespace-nowrap shrink-0 flex-1 sm:flex-initial px-3 py-2 text-xs font-semibold touch-manipulation {mode === 'by-sdm'
+                ? 'bg-teal-600 text-white'
+                : 'text-slate-600 hover:bg-slate-100'}"
+            >
+              Berdasarkan SDM
+            </button>
+            <button
+              type="button"
+              onclick={() => (mode = 'work-hours')}
+              class="whitespace-nowrap shrink-0 flex-1 sm:flex-initial px-3 py-2 text-xs font-semibold touch-manipulation {mode === 'work-hours'
+                ? 'bg-teal-600 text-white'
+                : 'text-slate-600 hover:bg-slate-100'}"
+            >
+              Laporan Jam Kerja
+            </button>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-2 sm:flex gap-2 w-full sm:w-auto">
+          <div>
+            <label class="label-field" for="roster-month">Bulan</label>
+            <select id="roster-month" class="input-field w-full sm:w-36" bind:value={month}>
+              {#each MONTH_NAMES_ID as name, idx (idx)}
+                <option value={idx + 1}>{name}</option>
+              {/each}
+            </select>
+          </div>
+          <div>
+            <label class="label-field" for="roster-year">Tahun</label>
+            <select id="roster-year" class="input-field w-full sm:w-28" bind:value={year}>
+              {#each years as y (y)}
+                <option value={y}>{y}</option>
+              {/each}
+            </select>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Kartu Penugasan Ruangan Supervisi (Khusus Tab Supervisor) -->
+    {#if rosterRole === 'supervisor' && !loading && !loadError}
+      <SupervisorDutyCard
+        {currentUser}
+        {activeUnits}
+        {unitNamesMap}
+        {activeShifts}
+        {roleShiftSchedules}
+        {rosterMap}
+        refreshTrigger={dutyRefreshTrigger}
+        onRosterDocUpdated={handleRosterSaved}
+        {callbacks}
+      />
+    {/if}
+
+    <!-- Konten Mode Aktif -->
+    {#if loading}
+      <div class="card p-8 text-center text-sm text-slate-500">
+        Memuat jadwal Roster {roleMeta.label}...
+      </div>
+    {:else if loadError}
+      <div class="card p-6 text-sm text-rose-700 bg-rose-50">{loadError}</div>
+    {:else if mode === 'by-date'}
+      <RosterByDateSection
+        {currentUser}
+        {canEdit}
+        {rosterRole}
+        {roleMeta}
+        {roleUsers}
+        {year}
+        {month}
+        {activeShifts}
+        {rosterMap}
+        {holidays}
+        {userNameByUid}
+        {unitNamesMap}
+        onDateMonthChange={(yy, mm) => {
+          year = yy;
+          month = mm;
+        }}
+        onRosterSaved={handleRosterSaved}
+        onRosterDeleted={handleRosterDeleted}
+        {callbacks}
+      />
+    {:else if mode === 'by-sdm'}
+      <RosterBySdmSection
+        {currentUser}
+        {roleMeta}
+        {roleUsers}
+        {year}
+        {month}
+        {activeShifts}
+        {rosterMap}
+        {userNameByUid}
+      />
+    {:else}
+      <RosterWorkHoursSection
+        {currentUser}
+        {rosterRole}
+        {roleMeta}
+        {roleUsers}
+        {year}
+        {month}
+        {activeShifts}
+        {rosterMap}
+        {userNameByUid}
+        {callbacks}
+      />
+    {/if}
+  </div>
+{/if}
