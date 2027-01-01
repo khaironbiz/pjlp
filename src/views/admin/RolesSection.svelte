@@ -94,7 +94,7 @@
         currentUser
       );
       callbacks.onRolesUpdated?.(seeded);
-      callbacks.onToast('Role default berhasil di-seed ke Firestore.', 'success');
+      callbacks.onToast('Role default berhasil dimuat ke sistem.', 'success');
     } catch (err) {
       callbacks.onToast(err?.message || 'Gagal seed role.', 'error');
     }

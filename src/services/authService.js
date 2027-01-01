@@ -416,11 +416,11 @@ function translateFirebaseAuthError(code) {
     case 'auth/cancelled-popup-request':
       return 'Permintaan popup login Google dibatalkan karena ada jendela login lain yang masih terbuka.';
     case 'auth/operation-not-allowed':
-      return 'Login dengan Google belum diaktifkan di Firebase Console (Authentication → Sign-in method → Google).';
+      return 'Login dengan Google belum diaktifkan. Hubungi Administrator.';
     case 'auth/unauthorized-domain':
-      return `Domain "${typeof window !== 'undefined' ? window.location.hostname : 'ini'}" belum diizinkan di Firebase Console (Authentication → Settings → Authorized domains).`;
+      return `Domain "${typeof window !== 'undefined' ? window.location.hostname : 'ini'}" belum diizinkan untuk login. Hubungi Administrator.`;
     case 'auth/firebase-app-check-token-is-invalid':
-      return 'Token Firebase App Check tidak valid. Pastikan VITE_RECAPTCHA_V3_SITE_KEY dan debug token local sudah dikonfigurasi.';
+      return 'Verifikasi keamanan sistem gagal. Silakan muat ulang halaman atau hubungi Administrator.';
     default:
       return import.meta.env.DEV && code
         ? `Gagal login (${code}). Pastikan akun, domain, dan kredensial Anda benar.`
@@ -482,7 +482,7 @@ export async function loginWithUsername(username, password) {
 
 export async function loginWithGoogle() {
   if (!isFirebaseConfigured || !auth || !db) {
-    throw new Error('Login dengan Google hanya tersedia pada mode Firebase Auth.');
+    throw new Error('Login dengan Google hanya tersedia pada mode online.');
   }
   try {
     const provider = new GoogleAuthProvider();

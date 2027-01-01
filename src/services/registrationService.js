@@ -274,7 +274,7 @@ function translateRegisterFirebaseError(code) {
     case 'auth/weak-password':
       return 'Password terlalu lemah. Gunakan minimal 6 karakter.';
     case 'auth/operation-not-allowed':
-      return 'Registrasi Email/Password belum diaktifkan di Firebase Console (Authentication → Sign-in method).';
+      return 'Registrasi Email/Password belum diaktifkan. Hubungi Administrator.';
     case 'auth/network-request-failed':
       return 'Koneksi internet bermasalah. Periksa jaringan Anda.';
     default:
@@ -401,7 +401,7 @@ export async function registerUserWithToken({
           // Abaikan
         }
         throw new Error(
-          err?.message || 'Gagal menyimpan data registrasi. Pastikan Firestore Rules sudah diperbarui.'
+          err?.message || 'Gagal menyimpan data registrasi. Silakan coba lagi atau hubungi Administrator.'
         );
       }
     } finally {

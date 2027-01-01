@@ -1,0 +1,759 @@
+<script>
+  import { untrack } from 'svelte';
+  import {
+    computeShiftDurations,
+    formatHoursID,
+    recordAuditLog
+  } from '../../services/adminService.js';
+  import { saveRosterDatesBatch } from '../../services/rosterService.js';
+  import { confirmDialog } from '../../utils/dialog.js';
+  import { getMonthNameID, getTodayISO } from '../../utils/format.js';
+  import {
+    MULTI_SHIFT_PREFIX,
+    applyMatrixChangesToRosterDoc,
+    buildCopiedPeriodOverrides,
+    decodeMatrixCellValue,
+    detectNightToMorningWarnings,
+    encodeMatrixCellValue,
+    formatMatrixCellLabel,
+    getDaysInMonth,
+    getMatrixCellColorClass,
+    getMonthPeriods,
+    getNextCycledShiftValue,
+    getPeriodIndexForDay,
+    getUserShiftCodesForDate
+  } from './rosterHelpers.js';
+
+  let {
+    currentUser,
+    canEdit = false,
+    rosterRole,
+    roleMeta,
+    roleUsers = [],
+    year,
+    month,
+    activeShifts = [],
+    rosterMap = {},
+    holidays = [],
+    userNameByUid = {},
+    onBatchSaved = () => {},
+    callbacks
+  } = $props();
+
+  const todayISO = getTodayISO();
+  const [todayY, todayM, todayD] = todayISO.split('-').map(Number);
+
+  let periodIndex = $state(
+    untrack(() => (year === todayY && month === todayM ? getPeriodIndexForDay(todayD) : 0))
+  );
+  let searchQuery = $state('');
+  let quickClickMode = $state(false);
+  let draftOverrides = $state({});
+  let saving = $state(false);
+  let showMobileDailyRecap = $state(false);
+
+  let allDays = $derived(getDaysInMonth(year, month));
+  let periods = $derived(getMonthPeriods(year, month));
+  let activePeriod = $derived(periods[periodIndex] || periods[0]);
+  let periodDays = $derived(activePeriod?.days || []);
+  let prevPeriod = $derived(periodIndex > 0 ? periods[periodIndex - 1] : null);
+
+  let shiftCodes = $derived(activeShifts.map((sh) => sh.code));
+  let shiftIndexByCode = $derived(
+    Object.fromEntries(activeShifts.map((sh, idx) => [sh.code, idx]))
+  );
+  let shiftDurationByCode = $derived(
+    Object.fromEntries(activeShifts.map((sh) => [sh.code, computeShiftDurations(sh)]))
+  );
+  let holidayByDate = $derived(
+    Object.fromEntries((holidays || []).map((h) => [h.date, h]))
+  );
+
+  // Reset draft saat role / bulan / tahun berubah
+  $effect(() => {
+    void rosterRole;
+    void year;
+    void month;
+    untrack(() => {
+      draftOverrides = {};
+      periodIndex = year === todayY && month === todayM ? getPeriodIndexForDay(todayD) : 0;
+    });
+  });
+
+  // Baseline cell value per user x tanggal dari rosterMap
+  let baselineMap = $derived.by(() => {
+    const out = {};
+    for (const staff of roleUsers) {
+      for (const d of allDays) {
+        const codes = getUserShiftCodesForDate(rosterMap[d.iso], staff.uid, shiftCodes);
+        out[`${staff.uid}__${d.iso}`] = encodeMatrixCellValue(codes);
+      }
+    }
+    return out;
+  });
+
+  function getCellValue(uid, iso) {
+    const key = `${uid}__${iso}`;
+    if (key in draftOverrides) return draftOverrides[key];
+    return baselineMap[key] || '';
+  }
+
+  function setCellValue(uid, iso, nextVal) {
+    if (!canEdit) return;
+    const key = `${uid}__${iso}`;
+    const base = baselineMap[key] || '';
+    if (nextVal === base) {
+      if (key in draftOverrides) {
+        const copy = { ...draftOverrides };
+        delete copy[key];
+        draftOverrides = copy;
+      }
+      return;
+    }
+    draftOverrides = { ...draftOverrides, [key]: nextVal };
+  }
+
+  function handleQuickCellClick(uid, iso) {
+    if (!canEdit) return;
+    const cur = getCellValue(uid, iso);
+    const next = getNextCycledShiftValue(cur, shiftCodes);
+    setCellValue(uid, iso, next);
+  }
+
+  // Hitung tanggal & sel yang berubah
+  let dirtyCells = $derived(Object.keys(draftOverrides));
+  let dirtyDateSet = $derived.by(() => {
+    const set = new Set();
+    for (const key of dirtyCells) {
+      const idx = key.lastIndexOf('__');
+      if (idx !== -1) set.add(key.slice(idx + 2));
+    }
+    return set;
+  });
+  let dirtyDates = $derived(Array.from(dirtyDateSet).sort());
+  let dirtyCountByPeriod = $derived(
+    periods.map((p) => p.days.filter((d) => dirtyDateSet.has(d.iso)).length)
+  );
+
+  let filteredUsers = $derived.by(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return roleUsers;
+    return roleUsers.filter((u) => u.name.toLowerCase().includes(q));
+  });
+
+  // Baris tampilan per user (sudah termasuk ringkasan 1 bulan penuh live + soft warning M->P)
+  let displayRows = $derived.by(() => {
+    return filteredUsers.map((staff) => {
+      const counts = Object.fromEntries(shiftCodes.map((c) => [c, 0]));
+      let totalShifts = 0;
+      let effectiveHours = 0;
+
+      for (const d of allDays) {
+        const codes = decodeMatrixCellValue(getCellValue(staff.uid, d.iso));
+        for (const c of codes) {
+          if (c in counts) counts[c] += 1;
+          totalShifts += 1;
+          effectiveHours += shiftDurationByCode[c]?.effectiveHours || 0;
+        }
+      }
+
+      const mToPWarnings = detectNightToMorningWarnings(allDays, (iso) =>
+        getCellValue(staff.uid, iso)
+      );
+
+      const cells = periodDays.map((d) => {
+        const key = `${staff.uid}__${d.iso}`;
+        const value = getCellValue(staff.uid, d.iso);
+        const isDirty = key in draftOverrides;
+        const isMulti = value.startsWith(MULTI_SHIFT_PREFIX);
+        const hasMtoPWarning = mToPWarnings.has(d.iso);
+        return {
+          iso: d.iso,
+          day: d.day,
+          dayName: d.dayName,
+          isWeekend: d.isWeekend,
+          isToday: d.iso === todayISO,
+          holiday: holidayByDate[d.iso] || null,
+          value,
+          label: formatMatrixCellLabel(value),
+          isDirty,
+          isMulti,
+          hasMtoPWarning,
+          colorClass: getMatrixCellColorClass(value, shiftIndexByCode)
+        };
+      });
+
+      const countSummary = shiftCodes.map((c) => `${c}:${counts[c] || 0}`).join(' ');
+
+      return {
+        uid: staff.uid,
+        name: staff.name,
+        totalShifts,
+        effectiveHours,
+        countSummary,
+        cells
+      };
+    });
+  });
+
+  // Total peringatan M -> P di periode aktif
+  let activePeriodWarningCount = $derived.by(() => {
+    let total = 0;
+    for (const row of displayRows) {
+      for (const cell of row.cells) {
+        if (cell.hasMtoPWarning) total += 1;
+      }
+    }
+    return total;
+  });
+
+  // Rekap jumlah petugas per shift di setiap tanggal periode aktif (dari semua roleUsers, bukan hanya yang terfilter search)
+  let dailyRecap = $derived.by(() => {
+    return periodDays.map((d) => {
+      const perShift = Object.fromEntries(shiftCodes.map((c) => [c, 0]));
+      for (const staff of roleUsers) {
+        const codes = decodeMatrixCellValue(getCellValue(staff.uid, d.iso));
+        for (const c of codes) {
+          if (c in perShift) perShift[c] += 1;
+        }
+      }
+      const hasZeroShift = shiftCodes.some((c) => (perShift[c] || 0) === 0);
+      return {
+        iso: d.iso,
+        day: d.day,
+        dayName: d.dayName,
+        isWeekend: d.isWeekend,
+        perShift,
+        hasZeroShift
+      };
+    });
+  });
+
+  async function handleCopyFromPreviousPeriod() {
+    if (!canEdit || !prevPeriod) return;
+    const ok = await confirmDialog({
+      title: `Salin Pola dari ${prevPeriod.label}?`,
+      text: `Jadwal untuk ${roleUsers.length} petugas pada ${activePeriod.label} (10 hari pertama) akan diisi mengikuti pola ${prevPeriod.label} sebagai draft. Anda masih dapat mengubahnya sebelum klik Simpan.`,
+      confirmText: 'Ya, Salin ke Draft',
+      icon: 'question'
+    });
+    if (!ok) return;
+
+    const copied = buildCopiedPeriodOverrides({
+      prevPeriodDays: prevPeriod.days,
+      targetPeriodDays: periodDays,
+      roleUsers,
+      getSourceCellValue: (uid, iso) => getCellValue(uid, iso)
+    });
+
+    const nextDraft = { ...draftOverrides };
+    let changed = 0;
+    for (const [key, val] of Object.entries(copied)) {
+      const base = baselineMap[key] || '';
+      if (val === base) {
+        delete nextDraft[key];
+      } else {
+        nextDraft[key] = val;
+        changed += 1;
+      }
+    }
+    draftOverrides = nextDraft;
+    callbacks.onToast(
+      changed > 0
+        ? `Pola ${prevPeriod.label} disalin ke draft (${changed} sel berubah). Klik Simpan Perubahan untuk menerapkan.`
+        : `Pola ${activePeriod.label} sudah sama dengan ${prevPeriod.label}.`,
+      'info'
+    );
+  }
+
+  async function handleResetDraft() {
+    if (dirtyCells.length === 0) return;
+    const ok = await confirmDialog({
+      title: 'Batalkan Perubahan Draft?',
+      text: `${dirtyCells.length} perubahan sel pada ${dirtyDates.length} tanggal belum disimpan akan dikembalikan ke data tersimpan.`,
+      confirmText: 'Ya, Reset',
+      icon: 'warning',
+      danger: true
+    });
+    if (!ok) return;
+    draftOverrides = {};
+    callbacks.onToast('Draft perubahan dibatalkan.', 'info');
+  }
+
+  async function handleSaveBatch() {
+    if (!canEdit || dirtyDates.length === 0 || saving) return;
+    saving = true;
+    try {
+      const entries = dirtyDates.map((dateIso) => {
+        const cellValueByUid = {};
+        for (const staff of roleUsers) {
+          cellValueByUid[staff.uid] = getCellValue(staff.uid, dateIso);
+        }
+        return applyMatrixChangesToRosterDoc({
+          existingDoc: rosterMap[dateIso] || null,
+          date: dateIso,
+          roleId: rosterRole,
+          shiftCodes,
+          roleUsers,
+          userNameByUid,
+          cellValueByUid
+        });
+      });
+
+      const savedByDate = await saveRosterDatesBatch(entries, currentUser);
+
+      await recordAuditLog(
+        {
+          action: 'SAVE_ROSTER_MATRIX',
+          target: `${rosterRole}:${year}-${String(month).padStart(2, '0')}`,
+          detail: `Simpan batch matriks (${dirtyDates.length} tanggal, ${dirtyCells.length} sel): ${dirtyDates.join(', ')}`
+        },
+        currentUser
+      );
+
+      onBatchSaved(savedByDate);
+      draftOverrides = {};
+      callbacks.onToast(
+        `Jadwal matriks ${roleMeta.label} (${dirtyDates.length} tanggal) berhasil disimpan.`,
+        'success'
+      );
+    } catch (err) {
+      callbacks.onToast(err?.message || 'Gagal menyimpan jadwal matriks.', 'error');
+    } finally {
+      saving = false;
+    }
+  }
+</script>
+
+<div class="space-y-4">
+  <!-- Header & Navigasi 3 Periode (10 Hari) -->
+  <div class="card p-4 space-y-3 border-teal-200 bg-white">
+    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+      <div>
+        <h3 class="text-sm font-bold text-slate-800">
+          Matriks Jadwal Dinas {roleMeta.label} — {getMonthNameID(month)} {year}
+        </h3>
+        <p class="text-xs text-slate-500">
+          {#if canEdit}
+            Pilih jenis shift per user pada tiap tanggal. Bulan dibagi 3 periode (~10 hari) agar ringkas.
+          {:else}
+            Mode baca saja (hanya Admin / Ka.Ru yang dapat mengubah jadwal).
+          {/if}
+        </p>
+      </div>
+      {#if dirtyDates.length > 0 && canEdit}
+        <span class="inline-flex items-center self-start sm:self-auto rounded-full bg-teal-100 text-teal-800 px-3 py-1 text-xs font-bold">
+          {dirtyCells.length} sel diubah ({dirtyDates.length} tanggal)
+        </span>
+      {/if}
+    </div>
+
+    <!-- Segmented Control 3 Periode (10 Hari) -->
+    <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 pt-1">
+      <div class="flex items-center gap-1.5 overflow-x-auto flex-nowrap sm:flex-wrap pb-0.5">
+        <button
+          type="button"
+          disabled={periodIndex === 0}
+          onclick={() => (periodIndex = Math.max(0, periodIndex - 1))}
+          aria-label="Periode sebelumnya"
+          class="shrink-0 touch-manipulation rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+        >
+          ◀
+        </button>
+        {#each periods as p (p.id)}
+          <button
+            type="button"
+            onclick={() => (periodIndex = p.index)}
+            class="whitespace-nowrap shrink-0 touch-manipulation rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors inline-flex items-center gap-1.5 {p.index === periodIndex
+              ? 'bg-teal-700 text-white shadow-sm'
+              : 'bg-slate-100 text-slate-700 hover:bg-slate-200'}"
+          >
+            <span>{p.label}</span>
+            <span class="text-[10px] {p.index === periodIndex ? 'text-teal-100' : 'text-slate-400'}">
+              ({p.days.length}h)
+            </span>
+            {#if dirtyCountByPeriod[p.index] > 0}
+              <span
+                class="inline-flex items-center justify-center rounded-full px-1.5 py-0.5 text-[10px] font-bold {p.index === periodIndex
+                  ? 'bg-white text-teal-800'
+                  : 'bg-teal-600 text-white'}"
+              >
+                {dirtyCountByPeriod[p.index]}
+              </span>
+            {/if}
+          </button>
+        {/each}
+        <button
+          type="button"
+          disabled={periodIndex === periods.length - 1}
+          onclick={() => (periodIndex = Math.min(periods.length - 1, periodIndex + 1))}
+          aria-label="Periode berikutnya"
+          class="shrink-0 touch-manipulation rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+        >
+          ▶
+        </button>
+      </div>
+
+      <!-- Filter Nama + Aksi Bantu -->
+      <div class="flex flex-col sm:flex-row sm:items-center gap-2">
+        <input
+          type="search"
+          class="input-field w-full sm:w-52"
+          placeholder={`Cari nama ${roleMeta.label}...`}
+          bind:value={searchQuery}
+        />
+
+        {#if canEdit}
+          <!-- Toggle Mode Input (Desktop Only) -->
+          <div class="hidden md:flex items-center rounded-lg border border-slate-300 bg-slate-50 p-0.5 shrink-0">
+            <button
+              type="button"
+              onclick={() => (quickClickMode = false)}
+              class="px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors {!quickClickMode
+                ? 'bg-white text-teal-700 shadow-sm'
+                : 'text-slate-600 hover:text-slate-800'}"
+            >
+              Dropdown
+            </button>
+            <button
+              type="button"
+              onclick={() => (quickClickMode = true)}
+              title="1 klik pada sel untuk memutar shift (- → P → S → M)"
+              class="px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors {quickClickMode
+                ? 'bg-white text-teal-700 shadow-sm'
+                : 'text-slate-600 hover:text-slate-800'}"
+            >
+              Klik Cepat
+            </button>
+          </div>
+
+          {#if prevPeriod}
+            <button
+              type="button"
+              onclick={handleCopyFromPreviousPeriod}
+              class="btn-secondary touch-manipulation w-full sm:w-auto py-2.5 sm:py-2 text-xs whitespace-nowrap"
+            >
+              Salin dari {prevPeriod.label}
+            </button>
+          {/if}
+        {/if}
+      </div>
+    </div>
+
+    <!-- Legenda & Info Soft Warning -->
+    <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 border-t border-slate-100 pt-2.5">
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="font-semibold text-slate-700">Kode Shift:</span>
+        <span class="inline-flex items-center rounded border border-slate-200 bg-white px-2 py-0.5 text-slate-500">
+          - Libur
+        </span>
+        {#each activeShifts as sh (sh.code)}
+          <span class="inline-flex items-center rounded border px-2 py-0.5 {getMatrixCellColorClass(sh.code, shiftIndexByCode)}">
+            {sh.code} = {sh.label}
+          </span>
+        {/each}
+      </div>
+      {#if activePeriodWarningCount > 0}
+        <span class="inline-flex items-center gap-1 rounded-full bg-amber-100 text-amber-800 px-2.5 py-0.5 font-semibold">
+          ⚠ {activePeriodWarningCount} jadwal Malam → Pagi (tanpa jeda istirahat)
+        </span>
+      {/if}
+    </div>
+  </div>
+
+  {#if roleUsers.length === 0}
+    <div class="card p-6 text-center text-sm text-amber-800 bg-amber-50 border-amber-200">
+      Belum ada pengguna aktif dengan role <strong>{roleMeta.label}</strong> (<code>{roleMeta.roleId}</code>).
+      Tambahkan user pada menu <strong>Master Users → Users</strong> terlebih dahulu.
+    </div>
+  {:else if displayRows.length === 0}
+    <div class="card p-6 text-center text-sm text-slate-500">
+      Tidak ada petugas yang cocok dengan pencarian "<strong>{searchQuery}</strong>".
+    </div>
+  {:else}
+    <!-- MOBILE VIEW (Card per User, Grid 2 Kolom x 10 Hari, Tanpa Horizontal Scroll) -->
+    <div class="md:hidden space-y-3">
+      <!-- Ringkasan Kecukupan Petugas per Tanggal (Collapsible di Mobile) -->
+      <div class="card p-3 bg-slate-50 border-slate-200 space-y-2">
+        <button
+          type="button"
+          onclick={() => (showMobileDailyRecap = !showMobileDailyRecap)}
+          class="w-full flex items-center justify-between text-xs font-bold text-slate-700 touch-manipulation py-1"
+        >
+          <span>Rekap Jumlah Petugas per Tanggal ({activePeriod.label})</span>
+          <span class="text-teal-700">{showMobileDailyRecap ? 'Sembunyikan ▲' : 'Lihat ▼'}</span>
+        </button>
+        {#if showMobileDailyRecap}
+          <div class="grid grid-cols-2 gap-2 pt-1">
+            {#each dailyRecap as dr (dr.iso)}
+              <div
+                class="rounded-lg border p-2 text-xs {dr.hasZeroShift
+                  ? 'border-amber-300 bg-amber-50/70'
+                  : 'border-slate-200 bg-white'}"
+              >
+                <div class="font-bold {dr.isWeekend ? 'text-rose-700' : 'text-slate-800'}">
+                  Tgl {dr.day} <span class="font-normal text-slate-500">({dr.dayName})</span>
+                </div>
+                <div class="flex flex-wrap gap-x-2 gap-y-0.5 mt-1 text-[11px]">
+                  {#each activeShifts as sh (sh.code)}
+                    <span class={(dr.perShift[sh.code] || 0) === 0 ? 'text-amber-700 font-bold' : 'text-slate-600'}>
+                      {sh.code}:{dr.perShift[sh.code] || 0}
+                    </span>
+                  {/each}
+                </div>
+              </div>
+            {/each}
+          </div>
+        {/if}
+      </div>
+
+      <!-- Card per User -->
+      {#each displayRows as row (row.uid)}
+        <div class="card p-3.5 space-y-3">
+          <div class="flex items-start justify-between gap-2 border-b border-slate-100 pb-2">
+            <div class="min-w-0">
+              <div class="text-sm font-bold text-slate-800 truncate">{row.name}</div>
+              <div class="text-[11px] text-slate-500 mt-0.5">
+                Sebulan: <strong>{row.totalShifts} shift</strong> ({row.countSummary}) · Efektif
+                <strong class="text-teal-700">{formatHoursID(row.effectiveHours)}</strong>
+              </div>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-2 gap-2">
+            {#each row.cells as cell (cell.iso)}
+              <div
+                class="rounded-lg border p-2 space-y-1 {cell.isDirty
+                  ? 'border-teal-500 ring-1 ring-teal-300 bg-teal-50/30'
+                  : cell.isToday
+                    ? 'border-teal-300 bg-teal-50/40'
+                    : cell.isWeekend
+                      ? 'border-slate-200 bg-slate-50/70'
+                      : 'border-slate-200 bg-white'}"
+              >
+                <div class="flex items-center justify-between gap-1 text-[11px]">
+                  <span class="font-bold {cell.isWeekend ? 'text-rose-700' : 'text-slate-700'}">
+                    {String(cell.day).padStart(2, '0')} {cell.dayName}
+                  </span>
+                  <div class="flex items-center gap-1">
+                    {#if cell.holiday}
+                      <span class="rounded bg-rose-100 text-rose-700 px-1 text-[9px] font-bold" title={cell.holiday.name}>
+                        Libur
+                      </span>
+                    {/if}
+                    {#if cell.hasMtoPWarning}
+                      <span
+                        class="text-amber-600 font-bold text-xs"
+                        title="Peringatan: Shift Malam diikuti langsung Shift Pagi"
+                      >
+                        ⚠
+                      </span>
+                    {/if}
+                  </div>
+                </div>
+
+                {#if canEdit}
+                  <select
+                    aria-label={`Shift ${row.name} tanggal ${cell.iso}`}
+                    value={cell.value}
+                    onchange={(e) => setCellValue(row.uid, cell.iso, e.currentTarget.value)}
+                    class="w-full rounded-md border px-2 py-2 text-base sm:text-sm touch-manipulation {cell.colorClass}"
+                  >
+                    <option value="">- Libur</option>
+                    {#if cell.isMulti}
+                      <option value={cell.value}>{cell.label} (Multi)</option>
+                    {/if}
+                    {#each activeShifts as sh (sh.code)}
+                      <option value={sh.code}>{sh.code} - {sh.label}</option>
+                    {/each}
+                  </select>
+                {:else}
+                  <div class="rounded-md border px-2 py-1.5 text-center text-xs {cell.colorClass}">
+                    {cell.label}
+                  </div>
+                {/if}
+              </div>
+            {/each}
+          </div>
+        </div>
+      {/each}
+    </div>
+
+    <!-- DESKTOP VIEW (Tabel Matriks Nama x 10 Hari dengan Kolom Nama Sticky) -->
+    <div class="hidden md:block card p-0 overflow-hidden">
+      <div class="overflow-x-auto">
+        <table class="w-full text-xs border-collapse">
+          <thead>
+            <tr class="border-b border-slate-200 bg-slate-50 text-slate-600">
+              <th class="sticky left-0 z-20 bg-slate-50 py-2.5 px-3 text-left min-w-[210px] border-r border-slate-200">
+                <div>Nama {roleMeta.label}</div>
+                <div class="text-[10px] font-normal text-slate-400">Rekap 1 bulan penuh (live)</div>
+              </th>
+              {#each periodDays as d (d.iso)}
+                <th
+                  class="py-2 px-1.5 text-center min-w-[76px] border-r border-slate-100 {d.iso === todayISO
+                    ? 'bg-teal-100/70 text-teal-900'
+                    : d.isWeekend
+                      ? 'bg-rose-50/70 text-rose-700'
+                      : ''}"
+                >
+                  <div class="font-bold text-sm leading-tight">{String(d.day).padStart(2, '0')}</div>
+                  <div class="text-[10px] font-semibold opacity-80">{d.dayName}</div>
+                  {#if holidayByDate[d.iso]}
+                    <div
+                      class="mt-0.5 inline-block max-w-[68px] truncate rounded bg-rose-100 text-rose-700 px-1 text-[9px] font-semibold"
+                      title={holidayByDate[d.iso].name}
+                    >
+                      {holidayByDate[d.iso].name}
+                    </div>
+                  {/if}
+                </th>
+              {/each}
+            </tr>
+          </thead>
+
+          <tbody>
+            {#each displayRows as row (row.uid)}
+              <tr class="border-b border-slate-100 hover:bg-slate-50/60">
+                <td class="sticky left-0 z-10 bg-white py-2 px-3 border-r border-slate-200 align-middle">
+                  <div class="font-semibold text-slate-800 truncate max-w-[200px]" title={row.name}>
+                    {row.name}
+                  </div>
+                  <div class="text-[10px] text-slate-500 mt-0.5 flex flex-wrap gap-x-1.5">
+                    <span><strong>{row.totalShifts}</strong> shift</span>
+                    <span class="text-slate-400">({row.countSummary})</span>
+                    <span class="text-teal-700 font-semibold">{formatHoursID(row.effectiveHours)}</span>
+                  </div>
+                </td>
+
+                {#each row.cells as cell (cell.iso)}
+                  <td
+                    class="p-1.5 text-center border-r border-slate-100 align-middle {cell.isToday
+                      ? 'bg-teal-50/40'
+                      : cell.isWeekend
+                        ? 'bg-rose-50/30'
+                        : ''}"
+                  >
+                    <div class="relative flex items-center justify-center">
+                      {#if !canEdit}
+                        <span
+                          class="inline-flex items-center justify-center w-full rounded-md border py-1.5 text-xs {cell.colorClass}"
+                        >
+                          {cell.label}
+                        </span>
+                      {:else if quickClickMode}
+                        <button
+                          type="button"
+                          onclick={() => handleQuickCellClick(row.uid, cell.iso)}
+                          title={`Klik untuk ganti shift (${row.name} — ${cell.iso})`}
+                          class="w-full rounded-md border py-1.5 px-1 text-xs cursor-pointer transition-all hover:brightness-95 {cell.colorClass} {cell.isDirty
+                            ? 'ring-2 ring-teal-500'
+                            : ''}"
+                        >
+                          {cell.label}
+                        </button>
+                      {:else}
+                        <select
+                          aria-label={`Shift ${row.name} tanggal ${cell.iso}`}
+                          value={cell.value}
+                          onchange={(e) => setCellValue(row.uid, cell.iso, e.currentTarget.value)}
+                          class="w-full rounded-md border py-1.5 px-1 text-xs text-center cursor-pointer focus:outline-none focus:ring-2 focus:ring-teal-500 {cell.colorClass} {cell.isDirty
+                            ? 'ring-2 ring-teal-500'
+                            : ''}"
+                        >
+                          <option value="">-</option>
+                          {#if cell.isMulti}
+                            <option value={cell.value}>{cell.label}</option>
+                          {/if}
+                          {#each activeShifts as sh (sh.code)}
+                            <option value={sh.code}>{sh.code}</option>
+                          {/each}
+                        </select>
+                      {/if}
+
+                      {#if cell.hasMtoPWarning}
+                        <span
+                          class="absolute -top-1.5 -right-1 inline-flex items-center justify-center rounded-full bg-amber-400 text-amber-950 w-4 h-4 text-[10px] font-bold shadow-sm pointer-events-none"
+                          title="Peringatan: Shift Malam diikuti langsung Shift Pagi"
+                        >
+                          !
+                        </span>
+                      {/if}
+                    </div>
+                  </td>
+                {/each}
+              </tr>
+            {/each}
+          </tbody>
+
+          <!-- Footer Rekap Jumlah Petugas per Tanggal -->
+          <tfoot>
+            <tr class="border-t-2 border-slate-200 bg-slate-50 font-semibold text-slate-700">
+              <td class="sticky left-0 z-10 bg-slate-50 py-2.5 px-3 border-r border-slate-200">
+                <div>Total Petugas / Shift</div>
+                <div class="text-[10px] font-normal text-slate-400">Kuning jika shift masih 0</div>
+              </td>
+              {#each dailyRecap as dr (dr.iso)}
+                <td
+                  class="py-2 px-1 text-center border-r border-slate-200 align-top {dr.hasZeroShift
+                    ? 'bg-amber-50/70'
+                    : ''}"
+                >
+                  <div class="flex flex-col gap-0.5 text-[10px] leading-tight">
+                    {#each activeShifts as sh (sh.code)}
+                      <span
+                        class={(dr.perShift[sh.code] || 0) === 0
+                          ? 'text-amber-700 font-bold'
+                          : 'text-slate-600'}
+                      >
+                        {sh.code}: {dr.perShift[sh.code] || 0}
+                      </span>
+                    {/each}
+                  </div>
+                </td>
+              {/each}
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+    </div>
+
+    <!-- Action Bar Simpan Batch & Reset -->
+    {#if canEdit}
+      <div class="card p-3.5 bg-teal-50/60 border-teal-200 sticky bottom-2 z-20 shadow-md">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div class="text-xs text-slate-700">
+            {#if dirtyDates.length > 0}
+              Ada <strong>{dirtyCells.length} perubahan sel</strong> pada
+              <strong>{dirtyDates.length} tanggal</strong> yang belum disimpan.
+            {:else}
+              Belum ada perubahan draft. Ubah shift pada sel di atas, lalu klik Simpan.
+            {/if}
+          </div>
+          <div class="flex flex-col sm:flex-row gap-2 w-full sm:w-auto">
+            <button
+              type="button"
+              disabled={dirtyCells.length === 0 || saving}
+              onclick={handleResetDraft}
+              class="btn-secondary touch-manipulation w-full sm:w-auto py-2.5 sm:py-2 text-xs sm:text-sm px-4 disabled:opacity-50"
+            >
+              Reset Draft
+            </button>
+            <button
+              type="button"
+              disabled={dirtyDates.length === 0 || saving}
+              onclick={handleSaveBatch}
+              class="btn-primary touch-manipulation w-full sm:w-auto py-3 sm:py-2 text-xs sm:text-sm px-5 disabled:opacity-50"
+            >
+              {saving
+                ? 'Menyimpan...'
+                : dirtyDates.length > 0
+                  ? `Simpan Perubahan (${dirtyDates.length} Tgl)`
+                  : 'Simpan Perubahan'}
+            </button>
+          </div>
+        </div>
+      </div>
+    {/if}
+  {/if}
+</div>

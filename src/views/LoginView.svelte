@@ -79,12 +79,12 @@
     </div>
 
     <form id="login-form" class="p-6 space-y-4" autocomplete="on" onsubmit={handleSubmit}>
-      <div class="rounded-lg bg-slate-50 border border-slate-200 px-3.5 py-2.5 text-xs text-slate-600 flex items-center justify-between">
-        <span>Status Autentikasi:</span>
-        <span class="font-semibold {isFirebaseConfigured ? 'text-emerald-700' : 'text-amber-700'}">
-          {isFirebaseConfigured ? 'Firebase Auth Aktif' : 'Mode Lokal (Offline / Demo)'}
-        </span>
-      </div>
+      {#if !isFirebaseConfigured}
+        <div class="rounded-lg bg-amber-50 border border-amber-200 px-3.5 py-2.5 text-xs text-amber-800 flex items-center justify-between">
+          <span>Mode Aplikasi:</span>
+          <span class="font-semibold">Mode Lokal (Offline / Demo)</span>
+        </div>
+      {/if}
 
       {#if errorMessage}
         <div id="login-error" class="rounded-lg bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-sm text-rose-700">

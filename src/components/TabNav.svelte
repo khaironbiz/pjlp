@@ -48,9 +48,11 @@
                 DEV
               </span>
             {/if}
-            <span class="hidden sm:inline-flex text-[10px] font-semibold px-2 py-0.5 rounded-full bg-white/15 shrink-0">
-              {isFirebaseConfigured ? 'Firebase' : 'Mode Lokal'}
-            </span>
+            {#if !isFirebaseConfigured}
+              <span class="hidden sm:inline-flex text-[10px] font-semibold px-2 py-0.5 rounded-full bg-white/15 shrink-0">
+                Mode Lokal
+              </span>
+            {/if}
           </div>
           <div class="text-[11px] text-teal-100 truncate">
             {#if brandCompanyName}

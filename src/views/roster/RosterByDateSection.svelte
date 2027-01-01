@@ -104,6 +104,7 @@
       return {
         uid: slot.uid,
         displayName,
+        swappedFrom: slot.swappedFrom || null,
         rooms,
         conf,
         confTime: formatConfirmationTime(conf?.confirmedAt),
@@ -424,6 +425,14 @@
                             <span class="inline-flex items-center rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-800">
                               {slot.displayName}
                             </span>
+                            {#if slot.swappedFrom}
+                              <span
+                                title={`Hasil tukar dari ${slot.swappedFrom.name || '-'}`}
+                                class="inline-flex items-center rounded-full bg-indigo-50 border border-indigo-200 text-indigo-700 px-1.5 py-0.5 text-[10px] font-semibold"
+                              >
+                                ⇄ Tukar
+                              </span>
+                            {/if}
                             {#if slot.conf?.status === 'confirmed'}
                               <span class="inline-flex items-center rounded-full bg-emerald-100 text-emerald-800 px-2 py-0.5 text-[10px] font-semibold">
                                 ✓ Hadir{slot.confTime ? ` (${slot.confTime})` : ''}
@@ -505,6 +514,14 @@
                             <span class="inline-flex items-center rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-800">
                               {slot.displayName}
                             </span>
+                            {#if slot.swappedFrom}
+                              <span
+                                title={`Hasil tukar dari ${slot.swappedFrom.name || '-'}`}
+                                class="inline-flex items-center rounded-full bg-indigo-50 border border-indigo-200 text-indigo-700 px-1.5 py-0.5 text-[10px] font-semibold"
+                              >
+                                ⇄ Tukar
+                              </span>
+                            {/if}
                             {#if slot.conf?.status === 'confirmed'}
                               <span class="inline-flex items-center rounded-full bg-emerald-100 text-emerald-800 px-2 py-0.5 text-[10px] font-semibold">
                                 ✓ Hadir{slot.confTime ? ` (${slot.confTime})` : ''}

@@ -27,6 +27,7 @@
     normalizeShiftSlots,
     saveRosterAttendanceConfirmation
   } from '../../services/rosterService.js';
+  import { listSwapRequests } from '../../services/shiftSwapService.js';
   import { attendanceConfirmationDialog, confirmDialog } from '../../utils/dialog.js';
   import {
     MONTH_NAMES_ID,
@@ -75,6 +76,50 @@
   let year = $state(initY);
   let month = $state(initM);
   let onlyScheduled = $state(false);
+  let subTab = $state('schedule'); // 'schedule' | 'swap'
+
+  let SwapInboxSectionComp = $state(null);
+  let SwapRequestDialogComp = $state(null);
+  let swapModalOpen = $state(false);
+  let swapInitialSlot = $state(null);
+  let swapRefreshTrigger = $state(0);
+  let swapPendingCount = $state(0);
+
+  $effect(() => {
+    if (subTab === 'swap' && !SwapInboxSectionComp) {
+      import('./SwapInboxSection.svelte').then((mod) => {
+        SwapInboxSectionComp = mod.default;
+      });
+    }
+  });
+
+  async function refreshMySwapPendingCount() {
+    if (!currentUser?.uid) {
+      swapPendingCount = 0;
+      return;
+    }
+    try {
+      const list = await listSwapRequests({
+        roleId: activeRoleId,
+        uid: currentUser.uid,
+        todayISO
+      });
+      swapPendingCount = (list || []).filter(
+        (sw) => sw.effectiveStatus === 'pending_peer' && sw.peer?.uid === currentUser.uid
+      ).length;
+    } catch {
+      swapPendingCount = 0;
+    }
+  }
+
+  async function openSwapDialog(initialSlot = null) {
+    if (!SwapRequestDialogComp) {
+      const mod = await import('./SwapRequestDialog.svelte');
+      SwapRequestDialogComp = mod.default;
+    }
+    swapInitialSlot = initialSlot;
+    swapModalOpen = true;
+  }
 
   let loading = $state(true);
   let loadError = $state('');
@@ -147,7 +192,10 @@
     void activeRoleId;
     void year;
     void month;
-    untrack(() => loadMyRoster());
+    untrack(() => {
+      loadMyRoster();
+      refreshMySwapPendingCount();
+    });
   });
 
   let computedSchedule = $derived.by(() => {
@@ -164,10 +212,11 @@
       for (let i = 0; i < myShiftsCfg.length; i += 1) {
         const sh = myShiftsCfg[i];
         const slots = normalizeShiftSlots(docData?.shifts?.[sh.code]);
-        if (slots.some((s) => s.uid === currentUser?.uid)) {
+        const matchedSlot = slots.find((s) => s.uid === currentUser?.uid);
+        if (matchedSlot) {
           const dur = computeShiftDurations(sh);
           const confirmation = getUserShiftConfirmation(docData, sh.code, currentUser?.uid);
-          matchedShifts.push({ ...sh, idx: i, dur, confirmation });
+          matchedShifts.push({ ...sh, idx: i, dur, confirmation, swappedFrom: matchedSlot.swappedFrom || null });
         }
       }
 
@@ -176,14 +225,16 @@
         for (const [code, rawSlot] of Object.entries(docData.shifts)) {
           if (knownCodes.has(code)) continue;
           const slots = normalizeShiftSlots(rawSlot);
-          if (slots.some((s) => s.uid === currentUser?.uid)) {
+          const matchedSlot = slots.find((s) => s.uid === currentUser?.uid);
+          if (matchedSlot) {
             const fallbackShift = { code, label: `Shift ${code}`, start: '-', end: '-', breakMinutes: 0 };
             const confirmation = getUserShiftConfirmation(docData, code, currentUser?.uid);
             matchedShifts.push({
               ...fallbackShift,
               idx: matchedShifts.length,
               dur: { grossHours: 0, effectiveHours: 0 },
-              confirmation
+              confirmation,
+              swappedFrom: matchedSlot.swappedFrom || null
             });
           }
         }
@@ -429,9 +480,57 @@
         {/each}
       </div>
     {/if}
+
+    <!-- Sub-tab Jadwal Saya & Tukar Jadwal -->
+    <div class="flex gap-1.5 overflow-x-auto flex-nowrap sm:flex-wrap pt-2 border-t border-slate-100 -mx-1 px-1">
+      <button
+        type="button"
+        onclick={() => (subTab = 'schedule')}
+        class="whitespace-nowrap shrink-0 touch-manipulation rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors {subTab === 'schedule'
+          ? 'bg-teal-700 text-white shadow-sm'
+          : 'bg-slate-100 text-slate-700 hover:bg-slate-200'}"
+      >
+        Jadwal Saya
+      </button>
+      <button
+        type="button"
+        onclick={() => (subTab = 'swap')}
+        class="whitespace-nowrap shrink-0 touch-manipulation rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors inline-flex items-center gap-1.5 {subTab === 'swap'
+          ? 'bg-teal-700 text-white shadow-sm'
+          : 'bg-slate-100 text-slate-700 hover:bg-slate-200'}"
+      >
+        <span>⇄ Tukar Jadwal</span>
+        {#if swapPendingCount > 0}
+          <span
+            class="inline-flex items-center justify-center rounded-full px-1.5 py-0.5 text-[10px] font-bold {subTab === 'swap'
+              ? 'bg-white text-teal-700'
+              : 'bg-rose-600 text-white'}"
+          >
+            {swapPendingCount}
+          </span>
+        {/if}
+      </button>
+    </div>
   </div>
 
-  {#if loading}
+  {#if subTab === 'swap'}
+    {#if SwapInboxSectionComp}
+      <SwapInboxSectionComp
+        {currentUser}
+        roleId={activeRoleId}
+        roleLabel={myRoleMeta.label}
+        personalOnly={true}
+        canCreate={true}
+        refreshTrigger={swapRefreshTrigger}
+        onOpenRequestModal={(slot) => openSwapDialog(slot)}
+        onSwapApproved={() => loadMyRoster()}
+        onPendingCountChange={(c) => (swapPendingCount = c)}
+        onToast={callbacks.onToast}
+      />
+    {:else}
+      <div class="card p-8 text-center text-sm text-slate-500">Memuat modul Tukar Jadwal...</div>
+    {/if}
+  {:else if loading}
     <div class="card p-8 text-center text-sm text-slate-500">Memuat jadwal My Roster Anda...</div>
   {:else if loadError}
     <div class="card p-6 text-sm text-rose-700">{loadError}</div>
@@ -741,21 +840,40 @@
                   {:else}
                     <div class="flex flex-col gap-1.5">
                       {#each row.shifts as sh (sh.code)}
-                        <div class="flex flex-wrap items-center gap-1.5">
-                          <span class="{getShiftBadgeClass(sh.code, sh.idx)} font-semibold text-xs">{sh.label}</span>
-                          <span class="text-xs text-slate-600 font-mono">{sh.start}–{sh.end}</span>
-                          {#if sh.confirmation?.status === 'confirmed'}
-                            <span class="inline-flex items-center rounded-full bg-emerald-100 text-emerald-800 px-2 py-0.5 text-[10px] font-semibold">
-                              ✓ Hadir{formatConfirmationTime(sh.confirmation.confirmedAt) ? ` (${formatConfirmationTime(sh.confirmation.confirmedAt)})` : ''}
-                            </span>
-                          {:else if sh.confirmation?.status === 'declined'}
-                            <span class="inline-flex items-center rounded-full bg-rose-100 text-rose-800 px-2 py-0.5 text-[10px] font-semibold">
-                              ✗ Tidak Hadir
-                            </span>
-                          {:else if row.iso === todayISO}
-                            <span class="inline-flex items-center rounded-full bg-amber-100 text-amber-800 px-2 py-0.5 text-[10px] font-semibold">
-                              Belum Konfirmasi
-                            </span>
+                        <div class="flex flex-wrap items-center justify-between gap-1.5">
+                          <div class="flex flex-wrap items-center gap-1.5">
+                            <span class="{getShiftBadgeClass(sh.code, sh.idx)} font-semibold text-xs">{sh.label}</span>
+                            <span class="text-xs text-slate-600 font-mono">{sh.start}–{sh.end}</span>
+                            {#if sh.swappedFrom}
+                              <span
+                                title={`Hasil tukar dari ${sh.swappedFrom.name || '-'}`}
+                                class="inline-flex items-center rounded-full bg-indigo-50 border border-indigo-200 text-indigo-700 px-2 py-0.5 text-[10px] font-semibold"
+                              >
+                                ⇄ Tukar
+                              </span>
+                            {/if}
+                            {#if sh.confirmation?.status === 'confirmed'}
+                              <span class="inline-flex items-center rounded-full bg-emerald-100 text-emerald-800 px-2 py-0.5 text-[10px] font-semibold">
+                                ✓ Hadir{formatConfirmationTime(sh.confirmation.confirmedAt) ? ` (${formatConfirmationTime(sh.confirmation.confirmedAt)})` : ''}
+                              </span>
+                            {:else if sh.confirmation?.status === 'declined'}
+                              <span class="inline-flex items-center rounded-full bg-rose-100 text-rose-800 px-2 py-0.5 text-[10px] font-semibold">
+                                ✗ Tidak Hadir
+                              </span>
+                            {:else if row.iso === todayISO}
+                              <span class="inline-flex items-center rounded-full bg-amber-100 text-amber-800 px-2 py-0.5 text-[10px] font-semibold">
+                                Belum Konfirmasi
+                              </span>
+                            {/if}
+                          </div>
+                          {#if row.iso > todayISO && sh.confirmation?.status !== 'confirmed'}
+                            <button
+                              type="button"
+                              onclick={() => openSwapDialog({ date: row.iso, shiftCode: sh.code })}
+                              class="btn-secondary text-[11px] px-2.5 py-1.5 touch-manipulation no-print"
+                            >
+                              ⇄ Tukar
+                            </button>
                           {/if}
                           {#if sh.confirmation?.status === 'declined' && sh.confirmation?.reason}
                             <span class="text-[11px] text-rose-700 italic w-full">Alasan: {sh.confirmation.reason}</span>
@@ -811,6 +929,14 @@
                             <div class="inline-flex flex-wrap items-center gap-2">
                               <span class="{getShiftBadgeClass(sh.code, sh.idx)} font-semibold">{sh.label}</span>
                               <span class="text-xs text-slate-600 font-mono">{sh.start} – {sh.end}</span>
+                              {#if sh.swappedFrom}
+                                <span
+                                  title={`Hasil tukar dari ${sh.swappedFrom.name || '-'}`}
+                                  class="inline-flex items-center rounded-full bg-indigo-50 border border-indigo-200 text-indigo-700 px-2 py-0.5 text-[10px] font-semibold"
+                                >
+                                  ⇄ Tukar
+                                </span>
+                              {/if}
                               {#if sh.confirmation?.status === 'confirmed'}
                                 <span class="inline-flex items-center rounded-full bg-emerald-100 text-emerald-800 px-2 py-0.5 text-[10px] font-semibold">
                                   ✓ Hadir{formatConfirmationTime(sh.confirmation.confirmedAt) ? ` (${formatConfirmationTime(sh.confirmation.confirmedAt)})` : ''}
@@ -823,6 +949,15 @@
                                 <span class="inline-flex items-center rounded-full bg-amber-100 text-amber-800 px-2 py-0.5 text-[10px] font-semibold">
                                   Belum Konfirmasi
                                 </span>
+                              {/if}
+                              {#if row.iso > todayISO && sh.confirmation?.status !== 'confirmed'}
+                                <button
+                                  type="button"
+                                  onclick={() => openSwapDialog({ date: row.iso, shiftCode: sh.code })}
+                                  class="btn-secondary text-[11px] px-2.5 py-1 touch-manipulation no-print"
+                                >
+                                  ⇄ Tukar
+                                </button>
                               {/if}
                               {#if sh.confirmation?.status === 'declined' && sh.confirmation?.reason}
                                 <span class="text-[11px] text-rose-700 italic">Alasan: {sh.confirmation.reason}</span>
@@ -852,5 +987,24 @@
         {/if}
       </div>
     </div>
+  {/if}
+
+  {#if SwapRequestDialogComp}
+    <SwapRequestDialogComp
+      bind:open={swapModalOpen}
+      {currentUser}
+      roleId={activeRoleId}
+      roleLabel={myRoleMeta.label}
+      users={appState.users || []}
+      activeShifts={myShiftsCfg}
+      initialSlot={swapInitialSlot}
+      {year}
+      {month}
+      onSubmitted={() => {
+        swapRefreshTrigger += 1;
+        refreshMySwapPendingCount();
+      }}
+      onToast={callbacks.onToast}
+    />
   {/if}
 </div>

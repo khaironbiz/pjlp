@@ -65,6 +65,50 @@
   let selectedShift = $state(initVals.shift);
   let activeStage = $state(initVals.stage);
   let expandedRoleId = $state(initVals.expanded);
+  let showFlowGuide = $state(false);
+
+  const SUPERVISOR_FLOW_STEPS = [
+    {
+      step: 1,
+      stage: 'briefing',
+      title: 'Briefing Awal Shift',
+      desc: 'Cek kehadiran, atribut, & grooming per jenis PJLP secara kolektif multi-supervisor.',
+      badge: 'Tahap 1 • Kolektif',
+      branch: 'Bisa diisi bersama lintas SPV',
+      color: 'bg-teal-600 text-white',
+      border: 'border-teal-200 bg-white'
+    },
+    {
+      step: 2,
+      stage: 'inspection',
+      title: 'Inspeksi Lapangan',
+      desc: 'Berpencar menilai ruangan tugas sesuai klaim roster & menindaklanjuti komplain.',
+      badge: 'Tahap 2 • Per Ruangan',
+      branch: 'Verifikasi parsial oleh Ka.Ru',
+      color: 'bg-amber-500 text-white',
+      border: 'border-amber-200 bg-white'
+    },
+    {
+      step: 3,
+      stage: 'handover',
+      title: 'Akhir Shift & Handover',
+      desc: 'Rekap otomatis Tahap 1 + 2, carry-over insiden terbuka, & serah terima shift.',
+      badge: 'Tahap 3 • Gabungan',
+      branch: 'Cetak PDF A4 / Salin WA',
+      color: 'bg-sky-600 text-white',
+      border: 'border-sky-200 bg-white'
+    },
+    {
+      step: 4,
+      stage: null,
+      title: 'Verifikasi & Kunci',
+      desc: 'Ka.Ru memverifikasi ruangan masing-masing; Koordinator PJLP / Admin mengunci handover.',
+      badge: 'Finalisasi',
+      branch: 'Tercatat di Riwayat & KPI',
+      color: 'bg-emerald-600 text-white',
+      border: 'border-emerald-200 bg-emerald-50/40'
+    }
+  ];
 
   let loading = $state(true);
   let loadError = $state('');
@@ -343,7 +387,7 @@
           {formatDateID(selectedDate)} • {getShiftLabel(selectedShift)}
         </p>
       </div>
-      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 w-full sm:w-auto">
+      <div class="grid grid-cols-1 sm:grid-cols-4 gap-2 w-full sm:w-auto">
         <input
           type="date"
           class="input-field py-2 text-xs sm:text-sm"
@@ -364,8 +408,103 @@
         >
           Muat Ulang
         </button>
+        <button
+          type="button"
+          onclick={() => (showFlowGuide = !showFlowGuide)}
+          aria-expanded={showFlowGuide}
+          class="btn-secondary touch-manipulation py-2 text-xs font-semibold no-print {showFlowGuide
+            ? 'border-teal-500 text-teal-700 bg-teal-50'
+            : ''}"
+        >
+          {showFlowGuide ? 'Sembunyikan Alur' : 'Lihat Alur Laporan'}
+        </button>
       </div>
     </div>
+
+    <!-- Diagram Alur Interaktif 3 Tahap (Default tersembunyi, buka lewat tombol Lihat Alur Laporan) -->
+    {#if showFlowGuide}
+      <div class="rounded-xl bg-slate-50 border border-slate-200 p-3 sm:p-4 space-y-3 no-print">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="text-xs font-bold uppercase tracking-wide text-slate-700">
+            Alur Pembuatan Laporan Supervisor (3 Tahap)
+          </div>
+          <span class="text-[11px] text-slate-500">Ketuk Tahap 1–3 untuk langsung berpindah</span>
+        </div>
+
+        <div class="flex flex-col sm:flex-row items-stretch gap-2">
+          {#each SUPERVISOR_FLOW_STEPS as item, idx (item.step)}
+            {#if item.stage}
+              <button
+                type="button"
+                onclick={() => handleStageChange(item.stage)}
+                class="flex-1 min-w-0 text-left rounded-xl border p-3 flex flex-col justify-between gap-1.5 shadow-sm transition touch-manipulation {item.border} {activeStage === item.stage
+                  ? 'ring-2 ring-teal-500 border-teal-500'
+                  : 'hover:border-teal-300'}"
+              >
+                <div class="flex items-center justify-between gap-2">
+                  <div class="flex items-center gap-2 min-w-0">
+                    <div class="w-6 h-6 rounded-full shrink-0 flex items-center justify-center text-xs font-bold {item.color}">
+                      {item.step}
+                    </div>
+                    <div class="text-xs font-bold text-slate-800 leading-tight">{item.title}</div>
+                  </div>
+                  {#if activeStage === item.stage}
+                    <span class="inline-flex rounded-full bg-teal-600 text-white px-2 py-0.5 text-[10px] font-bold shrink-0">
+                      Aktif
+                    </span>
+                  {/if}
+                </div>
+                <p class="text-[11px] text-slate-600 leading-snug">{item.desc}</p>
+                <div class="pt-1 border-t border-slate-100 flex flex-wrap items-center justify-between gap-1">
+                  <span class="text-[10px] font-semibold text-teal-700">{item.badge}</span>
+                  <span class="text-[10px] text-slate-400">{item.branch}</span>
+                </div>
+              </button>
+            {:else}
+              <div class="flex-1 min-w-0 rounded-xl border p-3 flex flex-col justify-between gap-1.5 shadow-sm {item.border}">
+                <div class="flex items-center gap-2">
+                  <div class="w-6 h-6 rounded-full shrink-0 flex items-center justify-center text-xs font-bold {item.color}">
+                    {item.step}
+                  </div>
+                  <div class="text-xs font-bold text-slate-800 leading-tight">{item.title}</div>
+                </div>
+                <p class="text-[11px] text-slate-600 leading-snug">{item.desc}</p>
+                <div class="pt-1 border-t border-slate-100 flex flex-wrap items-center justify-between gap-1">
+                  <span class="text-[10px] font-semibold text-emerald-700">{item.badge}</span>
+                  <span class="text-[10px] text-slate-400">{item.branch}</span>
+                </div>
+              </div>
+            {/if}
+
+            {#if idx < SUPERVISOR_FLOW_STEPS.length - 1}
+              <div class="flex items-center justify-center text-slate-400 shrink-0" aria-hidden="true">
+                <svg class="w-4 h-4 sm:hidden" viewBox="0 0 20 20" fill="currentColor">
+                  <path fill-rule="evenodd" d="M10 3a.75.75 0 01.75.75v9.69l3.22-3.22a.75.75 0 111.06 1.06l-4.5 4.5a.75.75 0 01-1.06 0l-4.5-4.5a.75.75 0 111.06-1.06l3.22 3.22V3.75A.75.75 0 0110 3z" clip-rule="evenodd" />
+                </svg>
+                <svg class="w-4 h-4 hidden sm:block" viewBox="0 0 20 20" fill="currentColor">
+                  <path fill-rule="evenodd" d="M3 10a.75.75 0 01.75-.75h9.69l-3.22-3.22a.75.75 0 111.06-1.06l4.5 4.5a.75.75 0 010 1.06l-4.5 4.5a.75.75 0 11-1.06-1.06l3.22-3.22H3.75A.75.75 0 013 10z" clip-rule="evenodd" />
+                </svg>
+              </div>
+            {/if}
+          {/each}
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1 border-t border-slate-200/80 text-[11px] text-slate-600">
+          <div class="flex items-start gap-1.5">
+            <span class="font-bold text-teal-700 shrink-0">•</span>
+            <span><strong>Multi-Supervisor:</strong> Beberapa supervisor dalam 1 shift berkolaborasi mengisi Tahap 1 &amp; berbagi ruangan di Tahap 2.</span>
+          </div>
+          <div class="flex items-start gap-1.5">
+            <span class="font-bold text-amber-600 shrink-0">•</span>
+            <span><strong>Klaim Ruangan:</strong> Pastikan ruangan supervisi sudah dipilih di menu <strong>Roster</strong> (1 ruangan = 1 supervisor).</span>
+          </div>
+          <div class="flex items-start gap-1.5">
+            <span class="font-bold text-rose-600 shrink-0">•</span>
+            <span><strong>Komplain / Insiden:</strong> Dapat dicatat kapan saja via tombol <strong>+ Catat Komplain / Insiden</strong> dan otomatis masuk rekap Tahap 3.</span>
+          </div>
+        </div>
+      </div>
+    {/if}
 
     <!-- Navigasi 3 Tahap (Horizontal Scroll Mobile-First) + Tombol Cepat Komplain -->
     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1 pb-0.5 border-t border-slate-100">

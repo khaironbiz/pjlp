@@ -10,8 +10,9 @@ Modul ini berfungsi sebagai sumber jadwal jaga terpusat bagi 6 peran operasional
 
 Ruang lingkup fitur:
 1. **Mode Pribadi ("My Roster")**: Tampilan khusus bagi staf lapangan (`cleaner`, `asper`, `pramu_saji`, `porter`, `keamanan`) untuk melihat jadwal shift bulanan pribadi, mengonfirmasi kehadiran hari ini (`Hadir` / `Tidak Hadir` + alasan), membuka shortcut Laporan Cleaner (khusus role `cleaner`), dan mengakses kartu **Perencanaan Kegiatan Hari Ini** (`dailyPlanView.js`) setelah konfirmasi hadir.
-2. **Mode Pengelolaan & Monitoring Multi-Role**: Tampilan untuk `admin`, `karu`, `manajemen`, dan `supervisor` dengan 3 mode tampilan:
+2. **Mode Pengelolaan & Monitoring Multi-Role**: Tampilan untuk `admin`, `karu`, `manajemen`, dan `supervisor` dengan 4 mode tampilan utama (ditambah Tukar Jadwal & Penempatan Harian Cleaner):
    - **Berdasarkan Tanggal (`by-date`)**: Input/edit multi-petugas per shift per hari (Admin/Ka.Ru), tabel roster bulanan lengkap dengan status konfirmasi & pembagian ruangan, salin Roster WA, dan unduh CSV.
+   - **Matriks 10 Hari (`matrix`)**: Input/edit cepat jadwal dinas dalam bentuk matriks **Nama User × Tanggal** yang dibagi **3 periode (~10 hari)** (`1–10`, `11–20`, `21–akhir bulan`), dengan simpan batch, ringkasan beban bulanan *live* per user, rekap jumlah petugas per tanggal, salin pola dari periode sebelumnya, mode **Dropdown / Klik Cepat** di desktop, serta *soft warning* pola `M → P`. Manajemen & Supervisor dapat mengakses dalam mode *read-only*.
    - **Berdasarkan SDM (`by-sdm`)**: Rekap jadwal & total jam kerja per petugas beserta daftar rekan jaga.
    - **Laporan Jam Kerja (`work-hours`)**: Rekap **Bulanan** & **Tahunan (Jan–Des)** untuk Total Shift, Jam Kerja Kotor, Jam Istirahat, dan **Jam Kerja Efektif**, lengkap dengan ekspor CSV dan cetak PDF.
 3. **Checklist Penugasan Ruangan Supervisi (Khusus Supervisor)**: Supervisor yang terjadwal jaga memilih (*claim*) ruangan yang akan disupervisi pada shift tersebut dengan proteksi transaksi Firestore (**1 ruangan hanya boleh diambil 1 supervisor**).
@@ -70,21 +71,40 @@ flowchart TD
 - **Integrasi Daily Plan**: Memanggil `renderDailyActivityPlanCard` untuk shift hari ini yang sudah dikonfirmasi `confirmed`.
 - **Daftar Jadwal Bulanan**: Checkbox filter *"Tampilkan hanya hari jaga"*, tombol **Cetak**, tampilan card vertikal di mobile (`sm:hidden`) dan tabel di desktop (`hidden sm:block`).
 
-### 3.2. Mode Multi-Role (`by-date`, `by-sdm`, `work-hours`)
+### 3.2. Mode Multi-Role (`by-date`, `matrix`, `by-sdm`, `work-hours`)
 1. **Tab Role & Strip Jam Shift**:
-   - Memilih 1 dari 6 `ROSTER_ROLES` (menampilkan jumlah user aktif per role).
+   - Memilih 1 dari 6 `ROSTER_ROLES` (atau role layanan dinamis `isPjlpService`) dengan jumlah user aktif per role.
    - Strip jam jaga menampilkan jadwal dan durasi (`computeShiftDurations`: `grossHours`, `breakHours`, `effectiveHours`) + tombol cepat *"Atur Shift →"* untuk Admin menuju `admin_data` sub-tab `shifts`.
-2. **Kartu Penugasan Ruangan Supervisi (`renderMyDutyCard`)**:
+2. **Kartu Penugasan Ruangan Supervisi (`SupervisorDutyCard`)**:
    - Tampil khusus saat tab role `supervisor` aktif dan user terjadwal pada tanggal yang dipilih.
    - Menggunakan `runTransaction` pada `saveShiftRoomAssignments` untuk menjamin **eksklusivitas ruangan** (jika ruangan sudah diklaim supervisor lain di shift yang sama, transaksi ditolak dengan pesan konflik).
    - Juga menyediakan tombol **Konfirmasi Kehadiran** dan membuka `dailyPlanView` bagi supervisor yang mengonfirmasi hadir.
 3. **Mode Berdasarkan Tanggal (`by-date`)**:
    - Form multi-checkbox per shift (untuk Admin/Ka.Ru), menampilkan badge hari libur dari `state.holidays`, tombol hapus jadwal tanggal terpilih, serta pencatatan ke `audit_logs` (`SAVE_ROSTER`, `DELETE_ROSTER`).
    - Tabel bulanan menampilkan petugas, status konfirmasi kehadiran, ruangan supervisi (khusus supervisor), catatan, tombol **Salin Roster WA**, dan **Unduh CSV**.
-4. **Mode Berdasarkan SDM (`by-sdm`)**:
+4. **Mode Matriks 10 Hari (`matrix` — Nama User × Tanggal)**:
+   - **Pembagian 3 Periode (~10 Hari)**: Agar kolom tanggal tidak kepanjangan ke samping, 1 bulan dibagi menjadi:
+     - Periode 1: Tanggal **1–10** (10 hari)
+     - Periode 2: Tanggal **11–20** (10 hari)
+     - Periode 3: Tanggal **21–akhir bulan** (8–11 hari sesuai kalender 28/29/30/31)
+   - **Kontrol Perubahan Shift**:
+     - Admin/Ka.Ru mengganti jenis shift (`-` Libur atau kode shift aktif milik role) langsung pada setiap sel user × tanggal.
+     - Di desktop tersedia toggle **Mode Dropdown** (default, aman) dan **Mode Klik Cepat** (1 klik pada sel memutar `- → P → S → M → -`). Di mobile selalu menggunakan `<select>` ramah sentuh.
+     - Jika user sebelumnya memiliki *double shift* (≥2 shift di satu tanggal, mis. `P+S`) yang dibuat di mode `by-date`, matriks menampilkan indikator khusus (`P+S`) dan mempertahankannya utuh selama sel tersebut tidak diubah.
+   - **Simpan Batch & Proteksi Data**:
+     - Perubahan dikumpulkan sebagai *draft* lokal (*dirty tracking* per sel & per tanggal) dan disimpan sekaligus lewat tombol **Simpan Perubahan** (`saveRosterDatesBatch` menggunakan `writeBatch` Firestore), lengkap dengan tombol **Reset** dan konfirmasi dialog (`confirmDialog`) bila hendak berpindah periode saat masih ada perubahan belum disimpan.
+     - Saat menyimpan, data existing pada dokumen tanggal (`note`, `assignments`, `confirmations`, serta metadata `swappedFrom` pada slot yang tidak berubah) tetap dipertahankan. Mencatat aksi `SAVE_ROSTER_MATRIX` ke `audit_logs`.
+   - **Fitur Bantu Operasional**:
+     - **Filter Pencarian Nama User** untuk role dengan banyak SDM.
+     - **Salin Pola dari Periode Sebelumnya** (Tgl 1–10 → 11–20, atau Tgl 11–20 → 21–akhir bulan) ke *draft* lokal sebelum disimpan.
+     - **Ringkasan 1 Bulan Penuh (*Live*) per User**: Menampilkan total shift, rincian per kode shift, dan perkiraan **Jam Kerja Efektif** sebulan penuh yang langsung ter-update saat mengedit.
+     - **Rekap Jumlah Petugas per Tanggal**: Baris bawah tabel (desktop) dan ringkasan harian (mobile) menampilkan jumlah petugas tiap shift per tanggal dengan penanda amber bila ada shift kosong (`0`).
+     - ***Soft Warning* Pola `M → P`**: Penanda visual halus (tanpa memblokir simpan) jika seorang user dijadwalkan shift Malam (`M`) diikuti langsung shift Pagi (`P`) di hari berikutnya.
+   - **Akses *Read-Only***: Manajemen dan Supervisor dapat membuka tab Matriks 10 Hari untuk melihat peta jadwal tim 10 harian tanpa tombol ubah/simpan.
+5. **Mode Berdasarkan SDM (`by-sdm`)**:
    - Dropdown pilih SDM + tabel rekap seluruh SDM yang dapat diklik untuk berpindah detail.
    - Menampilkan ringkasan total shift per kode shift, jam kerja kotor, jam kerja efektif, serta tabel tanggal jaga lengkap dengan kolom **Rekan Jaga**.
-5. **Mode Laporan Jam Kerja (`work-hours`)**:
+6. **Mode Laporan Jam Kerja (`work-hours`)**:
    - Toggle periode **Bulanan** vs **Tahunan** (`getYearlyRosters`), filter SDM (untuk `canViewAllSupervisors`), 4 kartu agregat, tabel per petugas, tabel rincian 12 bulan (Jan–Des saat mode Tahunan), ekspor **CSV Jam Kerja**, dan **Cetak PDF**.
 
 ---
@@ -159,8 +179,8 @@ match /shift_rosters/{dateId} {
 
 | Kategori | File | Peran |
 | :--- | :--- | :--- |
-| **View** | [RosterView.svelte](file:///c:/xampp/htdocs/rspon/pjlp/src/views/roster/RosterView.svelte) (+ `MyRosterSection`, `SupervisorDutyCard`, `RosterByDateSection`, `RosterBySdmSection`, `RosterWorkHoursSection`, `rosterHelpers.js`) | UI modular Svelte 5 untuk My Roster (multi-role), tab role dinamis (`isPjlpService`), kartu penugasan ruangan supervisor, mode `by-date`, `by-sdm`, dan `work-hours` |
-| **Service** | [rosterService.js](file:///c:/xampp/htdocs/rspon/pjlp/src/services/rosterService.js) | CRUD `shift_rosters`, normalisasi slot, transaksi `saveShiftRoomAssignments` & `saveRosterAttendanceConfirmation`, `getNextShiftReceiverFromRoster`, backup/restore |
+| **View** | [RosterView.svelte](file:///c:/xampp/htdocs/rspon/pjlp/src/views/roster/RosterView.svelte) (+ `MyRosterSection`, `SupervisorDutyCard`, `RosterByDateSection`, `RosterMatrixSection`, `RosterBySdmSection`, `RosterWorkHoursSection`, `rosterHelpers.js`) | UI modular Svelte 5 untuk My Roster (multi-role), tab role dinamis (`isPjlpService`), kartu penugasan ruangan supervisor, mode `by-date`, `matrix` (matriks 10 hari), `by-sdm`, dan `work-hours` |
+| **Service** | [rosterService.js](file:///c:/xampp/htdocs/rspon/pjlp/src/services/rosterService.js) | CRUD `shift_rosters`, simpan batch `saveRosterDatesBatch`, normalisasi slot, transaksi `saveShiftRoomAssignments` & `saveRosterAttendanceConfirmation`, `getNextShiftReceiverFromRoster`, backup/restore |
 | **Service Pendukung** | [adminService.js](file:///c:/xampp/htdocs/rspon/pjlp/src/services/adminService.js), [roleService.js](file:///c:/xampp/htdocs/rspon/pjlp/src/services/roleService.js), [authService.js](file:///c:/xampp/htdocs/rspon/pjlp/src/services/authService.js) | Jadwal jam shift per role (`getRoleShiftSchedules`, `computeShiftDurations`), `ROSTER_ROLES`, guard `canManageRoster` / `canViewAllSupervisors`, `recordAuditLog` |
 | **Integrasi** | [DailyPlanView.svelte](file:///c:/xampp/htdocs/rspon/pjlp/src/views/DailyPlanView.svelte), [briefingService.js](file:///c:/xampp/htdocs/rspon/pjlp/src/services/briefingService.js), [FieldInspectionView.svelte](file:///c:/xampp/htdocs/rspon/pjlp/src/views/FieldInspectionView.svelte), [CleanerFormView.svelte](file:///c:/xampp/htdocs/rspon/pjlp/src/views/CleanerFormView.svelte), [CleanerHistoryView.svelte](file:///c:/xampp/htdocs/rspon/pjlp/src/views/CleanerHistoryView.svelte), [FormView.svelte](file:///c:/xampp/htdocs/rspon/pjlp/src/views/FormView.svelte), [AdminView.svelte](file:///c:/xampp/htdocs/rspon/pjlp/src/views/admin/AdminView.svelte) | Konsumsi jadwal shift, penugasan ruangan, dan backup/restore data roster |
 
@@ -170,8 +190,9 @@ match /shift_rosters/{dateId} {
 
 - **Sudah diterapkan secara menyeluruh di Mode My Roster & Mode Multi-Role (`src/views/roster/`)**:
   - Daftar jadwal bulanan My Roster (`sm:hidden` / `hidden sm:block`) serta tabel `by-date`, `by-sdm`, dan `work-hours` (`md:hidden` / `hidden md:block`) kini memakai **card list vertikal di mobile** dan **tabel di desktop**.
-  - Tab kategori role dan pemilih mode tampilan menggunakan `overflow-x-auto flex-nowrap sm:flex-wrap` + `whitespace-nowrap shrink-0`.
-  - Tombol konfirmasi kehadiran, simpan penugasan, simpan jadwal, serta shortcut Cleaner memakai `w-full sm:w-auto`, `py-2.5`/`py-3`, dan `touch-manipulation`.
+  - Mode **Matriks 10 Hari** (`RosterMatrixSection.svelte`) menggunakan **card vertikal per user** dengan grid 2 kolom (10 tanggal) di mobile (`md:hidden`) dan **tabel matriks kolom tanggal 10 hari** dengan kolom nama *sticky* di desktop (`hidden md:block`).
+  - Tab kategori role, tab periode 10 hari (`1–10`, `11–20`, `21–akhir`), dan pemilih mode tampilan menggunakan `overflow-x-auto flex-nowrap sm:flex-wrap` + `whitespace-nowrap shrink-0`.
+  - Tombol konfirmasi kehadiran, simpan penugasan, simpan jadwal, simpan matriks batch, serta shortcut Cleaner memakai `w-full sm:w-auto`, `py-2.5`/`py-3`, dan `touch-manipulation`.
 
 ---
 
@@ -186,3 +207,5 @@ Hasil audit kode menunjukkan beberapa temuan teknis yang perlu diperhatikan:
    - `getMonthlyRosters` dan `getYearlyRosters` mengambil dokumen semua role untuk periode tersebut lalu memfilter `roleId` di sisi klien. Menambahkan `where('roleId', '==', targetRole)` (setelah migrasi memastikan dokumen supervisor lama memiliki field `roleId: 'supervisor'`) akan mengurangi jumlah *read* Firestore.
 4. **~~Dukungan Multi-Role di Mode Personal~~ *(Sudah Diperbaiki)***:
    - [MyRosterSection.svelte](file:///c:/xampp/htdocs/rspon/pjlp/src/views/roster/MyRosterSection.svelte) kini mendeteksi seluruh role roster yang dimiliki user (`getUserRosterRoles`) dan menampilkan pemilih role bila user memiliki >1 peran operasional, serta mendukung role layanan dinamis (`isPjlpService`).
+5. **Integrasi Tukar Jadwal Shift (Shift Swap)**:
+   - Terintegrasi dengan fitur [09_tukar_jadwal.md](./09_tukar_jadwal.md) (`shift_swap_requests`): sub-tab **Tukar Jadwal** & tombol `⇄ Tukar` pada jadwal mendatang di `MyRosterSection.svelte`, tab **Tukar Jadwal** di `RosterView.svelte`, penanda `⇄ Tukar` (`swappedFrom`) pada slot roster, serta izin update terbatas pada `shift_rosters` bagi Supervisor saat menyetujui swap non-supervisor.

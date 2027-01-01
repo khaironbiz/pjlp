@@ -8,13 +8,14 @@ import {
   runTransaction,
   serverTimestamp,
   setDoc,
-  where
+  where,
+  writeBatch
 } from 'firebase/firestore';
 import { db, isFirebaseConfigured } from '../firebase.js';
 
-const LOCAL_ROSTERS_KEY = 'pjlp_local_rosters_v1';
+export const LOCAL_ROSTERS_KEY = 'pjlp_local_rosters_v1';
 
-function readLocalRosters() {
+export function readLocalRosters() {
   try {
     const raw = localStorage.getItem(LOCAL_ROSTERS_KEY);
     return raw ? JSON.parse(raw) : {};
@@ -23,7 +24,7 @@ function readLocalRosters() {
   }
 }
 
-function writeLocalRosters(map) {
+export function writeLocalRosters(map) {
   localStorage.setItem(LOCAL_ROSTERS_KEY, JSON.stringify(map));
 }
 
@@ -37,10 +38,19 @@ export function normalizeShiftSlots(raw) {
     const uid = String(item.uid);
     if (seen.has(uid)) continue;
     seen.add(uid);
-    out.push({
+    const slot = {
       uid,
       name: String(item.name || '').trim()
-    });
+    };
+    if (item.swappedFrom && typeof item.swappedFrom === 'object') {
+      slot.swappedFrom = {
+        uid: String(item.swappedFrom.uid || ''),
+        name: String(item.swappedFrom.name || '').trim(),
+        ...(item.swappedFrom.swapId ? { swapId: String(item.swappedFrom.swapId) } : {}),
+        ...(item.swappedFrom.swappedAt ? { swappedAt: String(item.swappedFrom.swappedAt) } : {})
+      };
+    }
+    out.push(slot);
   }
   return out;
 }
@@ -257,6 +267,85 @@ export async function saveRosterDate({ date, shifts, note = '', roleId = 'superv
   all[docId] = { ...prev, ...payload };
   writeLocalRosters(all);
   return all[docId];
+}
+
+export async function saveRosterDatesBatch(entries = [], currentUser) {
+  if (!Array.isArray(entries) || entries.length === 0) return {};
+
+  const nowIso = new Date().toISOString();
+  const updatedBy = currentUser?.displayName || currentUser?.username || 'Admin';
+  const prepared = [];
+
+  for (const entry of entries) {
+    const date = entry?.date;
+    if (!date) continue;
+    const targetRole = normalizeRosterRoleId(entry.roleId || 'supervisor');
+    const docId = getRosterDocId(date, targetRole);
+    const [yStr, mStr] = String(date).split('-');
+    const year = Number(yStr);
+    const month = Number(mStr);
+
+    const normalizedShifts = {};
+    if (entry.shifts && typeof entry.shifts === 'object') {
+      for (const [code, rawSlots] of Object.entries(entry.shifts)) {
+        const cleanCode = String(code || '').trim().toUpperCase();
+        if (!cleanCode) continue;
+        normalizedShifts[cleanCode] = normalizeShiftSlots(rawSlots);
+      }
+    }
+    if (targetRole === 'supervisor') {
+      for (const code of ['P', 'S', 'M']) {
+        if (!(code in normalizedShifts)) {
+          normalizedShifts[code] = [];
+        }
+      }
+    }
+
+    const payload = {
+      date,
+      roleId: targetRole,
+      year,
+      month,
+      shifts: normalizedShifts,
+      updatedBy,
+      updatedAt: nowIso
+    };
+    if (entry.note !== undefined) {
+      payload.note = String(entry.note || '').trim();
+    }
+    prepared.push({ docId, date, payload });
+  }
+
+  if (prepared.length === 0) return {};
+
+  const savedByDate = {};
+  if (isFirebaseConfigured && db) {
+    const CHUNK_SIZE = 400;
+    for (let i = 0; i < prepared.length; i += CHUNK_SIZE) {
+      const chunk = prepared.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      for (const item of chunk) {
+        batch.set(
+          doc(db, 'shift_rosters', item.docId),
+          { ...item.payload, serverUpdatedAt: serverTimestamp() },
+          { merge: true }
+        );
+        savedByDate[item.date] = item.payload;
+      }
+      await batch.commit();
+    }
+    return savedByDate;
+  }
+
+  const all = readLocalRosters();
+  for (const item of prepared) {
+    const prev = all[item.docId] || {};
+    const merged = { ...prev, ...item.payload };
+    all[item.docId] = merged;
+    savedByDate[item.date] = merged;
+  }
+  writeLocalRosters(all);
+  return savedByDate;
 }
 
 export async function deleteRosterDate(date, roleId = 'supervisor') {

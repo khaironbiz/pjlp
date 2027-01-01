@@ -124,6 +124,8 @@ Mengacu pada standar pengembangan proyek ([AGENTS.md](../AGENTS.md)), mayoritas 
    * Tombol aksi utama (`Simpan Lokasi`, `Selesaikan Briefing`, `Submit Handover`) penuh `w-full sm:w-auto` di mobile; dialog konfirmasi SweetAlert2 menumpuk tombol secara vertikal (`flex-col sm:flex-row`).
 4. **Kompresi Foto Otomatis di Client:**
    * Foto temuan/sarpras dikompres otomatis di browser (maks. lebar 1280px, JPEG quality 0.75) sebelum disimpan melalui `fileService.js` agar cepat di jaringan seluler RS.
+5. **Diagram Alur Interaktif (Default Tersembunyi):**
+   * Tersedia tombol **"Lihat Alur Laporan / Sembunyikan Alur"** (`no-print`, default tersembunyi) di header [ShiftOpsView.svelte](../src/views/ShiftOpsView.svelte) yang menampilkan diagram alur 3 tahap + finalisasi secara responsif (vertikal di mobile, horizontal di desktop) dengan kartu tahap yang dapat diklik untuk langsung berpindah tab.
 
 ---
 

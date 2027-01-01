@@ -14,10 +14,12 @@
     userHasAnyRole
   } from '../../services/authService.js';
   import { getMonthlyRosters } from '../../services/rosterService.js';
+  import { canApproveSwapRequest, listSwapRequests } from '../../services/shiftSwapService.js';
   import { MONTH_NAMES_ID, getTodayISO } from '../../utils/format.js';
   import MyRosterSection from './MyRosterSection.svelte';
   import RosterByDateSection from './RosterByDateSection.svelte';
   import RosterBySdmSection from './RosterBySdmSection.svelte';
+  import RosterMatrixSection from './RosterMatrixSection.svelte';
   import RosterWorkHoursSection from './RosterWorkHoursSection.svelte';
   import SupervisorDutyCard from './SupervisorDutyCard.svelte';
   import { getDynamicRosterRoles, getRosterRoleMeta } from './rosterHelpers.js';
@@ -63,10 +65,18 @@
       return matched ? matched.roleId : 'supervisor';
     })
   );
-  let mode = $state('by-date'); // 'by-date' | 'by-sdm' | 'work-hours' | 'cleaner-placements'
+  let mode = $state('by-date'); // 'by-date' | 'matrix' | 'by-sdm' | 'work-hours' | 'swap' | 'cleaner-placements'
   let year = $state(initY);
   let month = $state(initM);
   let CleanerPlacementViewComp = $state(null);
+  let SwapInboxSectionComp = $state(null);
+  let SwapRequestDialogComp = $state(null);
+  let swapPendingCount = $state(0);
+  let swapModalOpen = $state(false);
+  let swapInitialSlot = $state(null);
+  let swapRefreshTrigger = $state(0);
+
+  let canCreateSwapInRole = $derived(userHasAnyRole(currentUser, [rosterRole]));
 
   $effect(() => {
     if (rosterRole !== 'cleaner' && mode === 'cleaner-placements') {
@@ -80,7 +90,38 @@
         CleanerPlacementViewComp = mod.default;
       });
     }
+    if (mode === 'swap' && !SwapInboxSectionComp) {
+      import('./SwapInboxSection.svelte').then((mod) => {
+        SwapInboxSectionComp = mod.default;
+      });
+    }
   });
+
+  async function refreshSwapPendingCount() {
+    if (isPersonalRosterOnly || !currentUser?.uid) {
+      swapPendingCount = 0;
+      return;
+    }
+    try {
+      const list = await listSwapRequests({ roleId: rosterRole, todayISO });
+      swapPendingCount = (list || []).filter(
+        (sw) =>
+          (sw.effectiveStatus === 'pending_peer' && sw.peer?.uid === currentUser.uid) ||
+          (sw.effectiveStatus === 'pending_approval' && canApproveSwapRequest(currentUser, sw))
+      ).length;
+    } catch {
+      swapPendingCount = 0;
+    }
+  }
+
+  async function openSwapDialog(initialSlot = null) {
+    if (!SwapRequestDialogComp) {
+      const mod = await import('./SwapRequestDialog.svelte');
+      SwapRequestDialogComp = mod.default;
+    }
+    swapInitialSlot = initialSlot;
+    swapModalOpen = true;
+  }
 
   let loading = $state(true);
   let loadError = $state('');
@@ -116,7 +157,10 @@
     void rosterRole;
     void year;
     void month;
-    untrack(() => loadMonthData());
+    untrack(() => {
+      loadMonthData();
+      refreshSwapPendingCount();
+    });
   });
 
   function handleRosterSaved(dateIso, savedDoc) {
@@ -129,6 +173,17 @@
   function handleRosterDeleted(dateIso) {
     const next = { ...rosterMap };
     delete next[dateIso];
+    rosterMap = next;
+    if (rosterRole === 'supervisor') {
+      dutyRefreshTrigger += 1;
+    }
+  }
+
+  function handleRosterBatchSaved(savedByDate = {}) {
+    const next = { ...rosterMap };
+    for (const [dateIso, savedDoc] of Object.entries(savedByDate)) {
+      next[dateIso] = { ...(next[dateIso] || {}), ...savedDoc };
+    }
     rosterMap = next;
     if (rosterRole === 'supervisor') {
       dutyRefreshTrigger += 1;
@@ -209,6 +264,15 @@
             </button>
             <button
               type="button"
+              onclick={() => (mode = 'matrix')}
+              class="whitespace-nowrap shrink-0 flex-1 sm:flex-initial px-3 py-2 text-xs font-semibold touch-manipulation {mode === 'matrix'
+                ? 'bg-teal-600 text-white'
+                : 'text-slate-600 hover:bg-slate-100'}"
+            >
+              Matriks 10 Hari
+            </button>
+            <button
+              type="button"
               onclick={() => (mode = 'by-sdm')}
               class="whitespace-nowrap shrink-0 flex-1 sm:flex-initial px-3 py-2 text-xs font-semibold touch-manipulation {mode === 'by-sdm'
                 ? 'bg-teal-600 text-white'
@@ -224,6 +288,24 @@
                 : 'text-slate-600 hover:bg-slate-100'}"
             >
               Laporan Jam Kerja
+            </button>
+            <button
+              type="button"
+              onclick={() => (mode = 'swap')}
+              class="whitespace-nowrap shrink-0 flex-1 sm:flex-initial px-3 py-2 text-xs font-semibold touch-manipulation inline-flex items-center justify-center gap-1.5 {mode === 'swap'
+                ? 'bg-teal-600 text-white'
+                : 'text-slate-600 hover:bg-slate-100'}"
+            >
+              <span>Tukar Jadwal</span>
+              {#if swapPendingCount > 0}
+                <span
+                  class="inline-flex items-center justify-center rounded-full px-1.5 py-0.5 text-[10px] font-bold {mode === 'swap'
+                    ? 'bg-white text-teal-700'
+                    : 'bg-rose-600 text-white'}"
+                >
+                  {swapPendingCount}
+                </span>
+              {/if}
             </button>
             {#if rosterRole === 'cleaner'}
               <button
@@ -276,7 +358,29 @@
     {/if}
 
     <!-- Konten Mode Aktif -->
-    {#if mode === 'cleaner-placements' && rosterRole === 'cleaner'}
+    {#if mode === 'swap'}
+      {#if SwapInboxSectionComp}
+        <SwapInboxSectionComp
+          {currentUser}
+          roleId={rosterRole}
+          roleLabel={roleMeta.label}
+          personalOnly={false}
+          canCreate={canCreateSwapInRole}
+          refreshTrigger={swapRefreshTrigger}
+          onOpenRequestModal={(slot) => openSwapDialog(slot)}
+          onSwapApproved={() => {
+            loadMonthData();
+            if (rosterRole === 'supervisor') dutyRefreshTrigger += 1;
+          }}
+          onPendingCountChange={(c) => (swapPendingCount = c)}
+          onToast={callbacks.onToast}
+        />
+      {:else}
+        <div class="card p-8 text-center text-sm text-slate-500">
+          Memuat modul Tukar Jadwal...
+        </div>
+      {/if}
+    {:else if mode === 'cleaner-placements' && rosterRole === 'cleaner'}
       {#if CleanerPlacementViewComp}
         <CleanerPlacementViewComp state={appState} {callbacks} />
       {:else}
@@ -312,6 +416,22 @@
         onRosterDeleted={handleRosterDeleted}
         {callbacks}
       />
+    {:else if mode === 'matrix'}
+      <RosterMatrixSection
+        {currentUser}
+        {canEdit}
+        {rosterRole}
+        {roleMeta}
+        {roleUsers}
+        {year}
+        {month}
+        {activeShifts}
+        {rosterMap}
+        {holidays}
+        {userNameByUid}
+        onBatchSaved={handleRosterBatchSaved}
+        {callbacks}
+      />
     {:else if mode === 'by-sdm'}
       <RosterBySdmSection
         {currentUser}
@@ -338,4 +458,23 @@
       />
     {/if}
   </div>
+
+  {#if SwapRequestDialogComp}
+    <SwapRequestDialogComp
+      bind:open={swapModalOpen}
+      {currentUser}
+      roleId={rosterRole}
+      roleLabel={roleMeta.label}
+      {users}
+      {activeShifts}
+      initialSlot={swapInitialSlot}
+      {year}
+      {month}
+      onSubmitted={() => {
+        swapRefreshTrigger += 1;
+        refreshSwapPendingCount();
+      }}
+      onToast={callbacks.onToast}
+    />
+  {/if}
 {/if}

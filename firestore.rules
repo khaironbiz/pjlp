@@ -164,16 +164,77 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
+    function isValidSupervisorSwapRosterUpdate(dateId) {
+      return hasRole(['supervisor'])
+        && 'roleId' in resource.data
+        && resource.data.roleId != 'supervisor'
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['shifts', 'confirmations', 'assignments', 'lastSwapId', 'updatedBy', 'updatedAt', 'serverUpdatedAt'])
+        && 'lastSwapId' in request.resource.data
+        && request.resource.data.lastSwapId is string
+        && exists(/databases/$(database)/documents/shift_swap_requests/$(request.resource.data.lastSwapId))
+        && get(/databases/$(database)/documents/shift_swap_requests/$(request.resource.data.lastSwapId)).data.status == 'pending_approval'
+        && get(/databases/$(database)/documents/shift_swap_requests/$(request.resource.data.lastSwapId)).data.roleId == resource.data.roleId
+        && (
+          (resource.data.roleId + '__' + get(/databases/$(database)/documents/shift_swap_requests/$(request.resource.data.lastSwapId)).data.requesterSlot.date) == dateId
+          || (resource.data.roleId + '__' + get(/databases/$(database)/documents/shift_swap_requests/$(request.resource.data.lastSwapId)).data.peerSlot.date) == dateId
+        );
+    }
+
     match /shift_rosters/{dateId} {
       allow read: if isActiveUser();
       allow create, delete: if hasRole(['admin', 'karu']);
       allow update: if hasRole(['admin', 'karu'])
+        || isValidSupervisorSwapRosterUpdate(dateId)
         || (hasRole(['supervisor'])
             && (!('roleId' in resource.data) || resource.data.roleId == 'supervisor')
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['assignments', 'updatedAt', 'serverUpdatedAt']))
         || (((!('roleId' in resource.data) && hasRole(['supervisor']))
              || ('roleId' in resource.data && hasRole([resource.data.roleId])))
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['confirmations', 'updatedAt', 'serverUpdatedAt']));
+    }
+
+    match /shift_swap_requests/{swapId} {
+      allow read: if isActiveUser()
+        && (resource.data.requester.uid == request.auth.uid
+            || resource.data.peer.uid == request.auth.uid
+            || hasRole(['admin', 'supervisor', 'manajemen', 'karu']));
+      allow create: if isActiveUser()
+        && request.resource.data.requester.uid == request.auth.uid
+        && request.resource.data.peer.uid != request.auth.uid
+        && request.resource.data.status == 'pending_peer'
+        && hasRole([request.resource.data.roleId]);
+      allow update: if hasRole(['admin'])
+        || (hasRole(['supervisor'])
+            && resource.data.roleId != 'supervisor'
+            && resource.data.requester.uid != request.auth.uid
+            && resource.data.peer.uid != request.auth.uid
+            && resource.data.status == 'pending_approval'
+            && request.resource.data.status in ['approved', 'rejected', 'expired']
+            && request.resource.data.requester == resource.data.requester
+            && request.resource.data.peer == resource.data.peer
+            && request.resource.data.roleId == resource.data.roleId
+            && request.resource.data.requesterSlot == resource.data.requesterSlot
+            && request.resource.data.peerSlot == resource.data.peerSlot)
+        || (isActiveUser()
+            && resource.data.peer.uid == request.auth.uid
+            && resource.data.status == 'pending_peer'
+            && request.resource.data.status in ['pending_approval', 'rejected_peer', 'rejected', 'expired']
+            && request.resource.data.requester == resource.data.requester
+            && request.resource.data.peer == resource.data.peer
+            && request.resource.data.roleId == resource.data.roleId
+            && request.resource.data.requesterSlot == resource.data.requesterSlot
+            && request.resource.data.peerSlot == resource.data.peerSlot)
+        || (isActiveUser()
+            && resource.data.requester.uid == request.auth.uid
+            && resource.data.status in ['pending_peer', 'pending_approval']
+            && request.resource.data.status == 'cancelled'
+            && request.resource.data.requester == resource.data.requester
+            && request.resource.data.peer == resource.data.peer
+            && request.resource.data.roleId == resource.data.roleId
+            && request.resource.data.requesterSlot == resource.data.requesterSlot
+            && request.resource.data.peerSlot == resource.data.peerSlot);
+      allow delete: if hasRole(['admin']);
     }
 
     match /role_tasks/{roleId} {
