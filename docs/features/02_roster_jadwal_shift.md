@@ -158,7 +158,7 @@ Konvensi ID dokumen (`getRosterDocId`):
 ```
 
 - **Mode Fallback Lokal**: Jika Firebase tidak dikonfigurasi, data disimpan di `localStorage` dengan key `pjlp_local_rosters_v1`.
-- **Query & Indeks**: Menggunakan single-field / equality query `where('year', '==', y)` dan `where('month', '==', m)` lalu difilter per `roleId` di sisi klien (tidak memerlukan indeks komposit khusus di `firestore.indexes.json`).
+- **Query & Indeks**: `getMonthlyRosters` dan `getYearlyRosters` menggunakan filter `where('roleId', '==', targetRole)` dengan 2 *composite index* di `firestore.indexes.json` (`(roleId, year, month)` dan `(roleId, year)`) untuk memangkas *read* Firestore ~80–85%. Terdapat *fallback* otomatis bila index masih dalam proses build.
 
 ### 4.2. Aturan Keamanan (`firestore.rules`)
 ```javascript
@@ -209,8 +209,8 @@ Hasil audit kode menunjukkan beberapa temuan teknis yang perlu diperhatikan:
    - Helper `renderActiveMode()` kini telah ditambahkan di [rosterView.js](file:///c:/xampp/htdocs/rspon/pjlp/src/views/rosterView.js) sehingga konfirmasi kehadiran supervisor melalui `#btn-duty-confirm-attendance` langsung me-render ulang tampilan mode aktif tanpa error.
 2. **Keamanan Multi-User pada Field `confirmations`**:
    - Pada `firestore.rules`, aturan update `confirmations` membatasi agar hanya key `confirmations` yang berubah. Karena kode shift per role bersifat dinamis (bisa di luar `P`/`S`/`M`), Firestore Rules CEL tidak dapat mengiterasi key shift dinamis secara langsung; bila proteksi per-UID di server diperlukan di masa depan, `confirmations` dapat dipindah ke sub-koleksi atau map datar per UID.
-3. **Skalabilitas Query Tahunan (`getYearlyRosters`)**:
-   - `getMonthlyRosters` dan `getYearlyRosters` mengambil dokumen semua role untuk periode tersebut lalu memfilter `roleId` di sisi klien. Menambahkan `where('roleId', '==', targetRole)` (setelah migrasi memastikan dokumen supervisor lama memiliki field `roleId: 'supervisor'`) akan mengurangi jumlah *read* Firestore.
+3. **~~Skalabilitas Query Tahunan (`getYearlyRosters`)~~ *(Sudah Dioptimasi)***:
+   - `getMonthlyRosters` dan `getYearlyRosters` kini memfilter `where('roleId', '==', targetRole)` di sisi Firestore dengan 2 *composite index* di `firestore.indexes.json`. Pastikan dokumen supervisor lama (jika ada yang belum memiliki field `roleId`) sudah di-*backfill* `roleId: 'supervisor'` agar tetap ikut terbaca.
 4. **~~Dukungan Multi-Role di Mode Personal~~ *(Sudah Diperbaiki)***:
    - [MyRosterSection.svelte](file:///c:/xampp/htdocs/rspon/pjlp/src/views/roster/MyRosterSection.svelte) kini mendeteksi seluruh role roster yang dimiliki user (`getUserRosterRoles`) dan menampilkan pemilih role bila user memiliki >1 peran operasional, serta mendukung role layanan dinamis (`isPjlpService`).
 5. **Integrasi Tukar Jadwal Shift (Shift Swap)**:

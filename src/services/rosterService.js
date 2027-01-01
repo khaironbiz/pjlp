@@ -94,12 +94,24 @@ export async function getMonthlyRosters(year, month, roleId = 'supervisor') {
   const targetRole = normalizeRosterRoleId(roleId);
 
   if (isFirebaseConfigured && db) {
-    const q = query(
-      collection(db, 'shift_rosters'),
-      where('year', '==', y),
-      where('month', '==', m)
-    );
-    const snap = await getDocs(q);
+    let snap;
+    try {
+      const q = query(
+        collection(db, 'shift_rosters'),
+        where('roleId', '==', targetRole),
+        where('year', '==', y),
+        where('month', '==', m)
+      );
+      snap = await getDocs(q);
+    } catch {
+      // Fallback aman bila composite index masih dalam proses build
+      const fallbackQ = query(
+        collection(db, 'shift_rosters'),
+        where('year', '==', y),
+        where('month', '==', m)
+      );
+      snap = await getDocs(fallbackQ);
+    }
     const map = {};
     snap.docs.forEach((d) => {
       const data = d.data();
@@ -126,8 +138,19 @@ export async function getYearlyRosters(year, roleId = 'supervisor') {
   const y = Number(year);
   const targetRole = normalizeRosterRoleId(roleId);
   if (isFirebaseConfigured && db) {
-    const q = query(collection(db, 'shift_rosters'), where('year', '==', y));
-    const snap = await getDocs(q);
+    let snap;
+    try {
+      const q = query(
+        collection(db, 'shift_rosters'),
+        where('roleId', '==', targetRole),
+        where('year', '==', y)
+      );
+      snap = await getDocs(q);
+    } catch {
+      // Fallback aman bila composite index masih dalam proses build
+      const fallbackQ = query(collection(db, 'shift_rosters'), where('year', '==', y));
+      snap = await getDocs(fallbackQ);
+    }
     const map = {};
     snap.docs.forEach((d) => {
       const data = d.data();
