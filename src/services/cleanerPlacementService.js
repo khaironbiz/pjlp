@@ -11,6 +11,11 @@ import {
   where
 } from 'firebase/firestore';
 import { db, isFirebaseConfigured } from '../firebase.js';
+import {
+  getDynamicLocationConfig,
+  normalizeBuildingId,
+  normalizeFloorCode
+} from '../data/defaultUnits.js';
 import { formatDateID } from '../utils/format.js';
 
 export const LOCAL_CLEANER_PLACEMENTS_KEY = 'pjlp_local_cleaner_placements_v1';
@@ -184,6 +189,39 @@ export async function getCleanerPlacementsForUserDate(date, cleanerUid) {
 
   const all = Object.values(readLocalMap());
   return all.filter((item) => item.date === cleanDate && item.cleaner?.uid === cleanerUid);
+}
+
+export async function getCleanerPlacementsByMonth(year, month) {
+  const y = Number(year);
+  const m = Number(month);
+  if (!y || !m) return [];
+
+  if (isFirebaseConfigured && db) {
+    const q = query(
+      collection(db, 'cleaner_placements'),
+      where('year', '==', y),
+      where('month', '==', m)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({ placementId: d.id, ...d.data() }));
+  }
+
+  return Object.values(readLocalMap()).filter(
+    (item) => Number(item.year) === y && Number(item.month) === m
+  );
+}
+
+export async function getCleanerPlacementsByYear(year) {
+  const y = Number(year);
+  if (!y) return [];
+
+  if (isFirebaseConfigured && db) {
+    const q = query(collection(db, 'cleaner_placements'), where('year', '==', y));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({ placementId: d.id, ...d.data() }));
+  }
+
+  return Object.values(readLocalMap()).filter((item) => Number(item.year) === y);
 }
 
 export async function getLatestCleanerPlacement(cleanerUid, beforeDate = null) {
@@ -636,6 +674,407 @@ export function formatPlacementsWhatsApp({
   }
 
   return lines.join('\n');
+}
+
+export function computeBuildingFloorRecap({
+  placements = [],
+  activeUnits = [],
+  locationConfig = null,
+  shiftsCfg = null
+} = {}) {
+  const locCfg = locationConfig || getDynamicLocationConfig();
+  const baseShifts =
+    Array.isArray(shiftsCfg) && shiftsCfg.length > 0
+      ? shiftsCfg
+      : [
+          { code: 'P', label: 'Pagi' },
+          { code: 'S', label: 'Sore' },
+          { code: 'M', label: 'Malam' }
+        ];
+
+  const shiftCodes = [];
+  const shiftLabelMap = new Map();
+  for (const s of baseShifts) {
+    const code = String(s?.code || '').trim().toUpperCase();
+    if (!code || shiftLabelMap.has(code)) continue;
+    shiftCodes.push(code);
+    shiftLabelMap.set(code, s?.label || `Shift ${code}`);
+  }
+
+  const activePlacements = (Array.isArray(placements) ? placements : []).filter(
+    (p) => p && p.status !== 'rejected'
+  );
+  for (const p of activePlacements) {
+    const code = String(p?.shiftCode || '').trim().toUpperCase();
+    if (code && !shiftLabelMap.has(code)) {
+      shiftCodes.push(code);
+      shiftLabelMap.set(code, `Shift ${code}`);
+    }
+  }
+
+  const bOrderMap = new Map((locCfg.buildings || []).map((b, i) => [b.id, i]));
+  const bLabelMap = new Map((locCfg.buildings || []).map((b) => [b.id, b.label]));
+  const fOrderMap = new Map((locCfg.floors || []).map((f, i) => [f.code, i]));
+  const fLabelMap = new Map((locCfg.floors || []).map((f) => [f.code, f.label]));
+
+  const unitMetaMap = new Map();
+  for (const u of Array.isArray(activeUnits) ? activeUnits : []) {
+    if (!u?.unitId) continue;
+    unitMetaMap.set(u.unitId, u);
+  }
+
+  function createBucket(id, label, order) {
+    return {
+      id,
+      label,
+      order,
+      totalUnits: new Set(),
+      coveredUnits: new Set(),
+      uniqueCleaners: new Set(),
+      activeDates: new Set(),
+      personShiftKeys: new Set(),
+      shiftPersonKeys: Object.fromEntries(shiftCodes.map((c) => [c, new Set()])),
+      cleanersByShift: Object.fromEntries(shiftCodes.map((c) => [c, new Map()])),
+      monthlyPersonKeys: Array.from({ length: 12 }, () => new Set())
+    };
+  }
+
+  const buildingMap = new Map();
+  const overall = createBucket('ALL', 'Semua Gedung', 0);
+  // Track lintas lantai per (date__shift__uid__bId) dan lintas gedung per (date__shift__uid)
+  const perPlacementBuildingFloors = new Map();
+  const perPlacementBuildings = new Map();
+
+  function ensureBuilding(bIdRaw) {
+    const bId = normalizeBuildingId(bIdRaw) || '__NONE__';
+    if (!buildingMap.has(bId)) {
+      const label = bId === '__NONE__' ? 'Gedung Belum Diatur' : bLabelMap.get(bId) || `Gedung ${bId}`;
+      const order = bId === '__NONE__' ? 9999 : bOrderMap.has(bId) ? bOrderMap.get(bId) : 900;
+      const bucket = createBucket(bId, label, order);
+      bucket.floors = new Map();
+      buildingMap.set(bId, bucket);
+    }
+    return buildingMap.get(bId);
+  }
+
+  function ensureFloor(bBucket, fCodeRaw) {
+    const fCode = normalizeFloorCode(fCodeRaw) || '__NONE__';
+    if (!bBucket.floors.has(fCode)) {
+      const label =
+        fCode === '__NONE__'
+          ? 'Lantai Belum Diatur'
+          : fLabelMap.get(fCode) || (fCode === 'SB' ? 'Semi Basement (SB)' : `Lantai ${fCode}`);
+      const order = fCode === '__NONE__' ? 9999 : fOrderMap.has(fCode) ? fOrderMap.get(fCode) : 900;
+      bBucket.floors.set(fCode, createBucket(fCode, label, order));
+    }
+    return bBucket.floors.get(fCode);
+  }
+
+  // Seed struktur gedung & lantai dari master ruangan aktif
+  for (const u of Array.isArray(activeUnits) ? activeUnits : []) {
+    if (!u?.unitId) continue;
+    const bBucket = ensureBuilding(u.building);
+    const fBucket = ensureFloor(bBucket, u.floor);
+    bBucket.totalUnits.add(u.unitId);
+    fBucket.totalUnits.add(u.unitId);
+    overall.totalUnits.add(u.unitId);
+  }
+
+  function recordIntoBucket(bucket, { date, monthIdx, shiftCode, uid, cleanerName, unitId }) {
+    const psKey = `${date}__${shiftCode}__${uid}`;
+    bucket.coveredUnits.add(unitId);
+    bucket.uniqueCleaners.add(uid);
+    if (date) bucket.activeDates.add(date);
+    bucket.personShiftKeys.add(psKey);
+    if (!bucket.shiftPersonKeys[shiftCode]) {
+      bucket.shiftPersonKeys[shiftCode] = new Set();
+      bucket.cleanersByShift[shiftCode] = new Map();
+    }
+    bucket.shiftPersonKeys[shiftCode].add(psKey);
+    bucket.cleanersByShift[shiftCode].set(uid, cleanerName);
+    if (monthIdx >= 0 && monthIdx < 12) {
+      bucket.monthlyPersonKeys[monthIdx].add(psKey);
+    }
+  }
+
+  for (const p of activePlacements) {
+    const uid = p.cleaner?.uid;
+    if (!uid) continue;
+    const cleanerName = p.cleaner?.name || uid;
+    const date = String(p.date || '').trim();
+    const shiftCode = String(p.shiftCode || 'P').trim().toUpperCase();
+    const monthNum = Number(p.month || (date ? date.split('-')[1] : 0));
+    const monthIdx = monthNum >= 1 && monthNum <= 12 ? monthNum - 1 : -1;
+
+    for (const pu of Array.isArray(p.units) ? p.units : []) {
+      const unitId = pu?.unitId;
+      if (!unitId) continue;
+      const meta = unitMetaMap.get(unitId);
+      const bIdRaw = pu.building || meta?.building || '';
+      const fCodeRaw = pu.floor || meta?.floor || '';
+      const bBucket = ensureBuilding(bIdRaw);
+      const fBucket = ensureFloor(bBucket, fCodeRaw);
+      const rec = { date, monthIdx, shiftCode, uid, cleanerName, unitId };
+      recordIntoBucket(bBucket, rec);
+      recordIntoBucket(fBucket, rec);
+      recordIntoBucket(overall, rec);
+
+      const bfKey = `${date}__${shiftCode}__${uid}__${bBucket.id}`;
+      if (!perPlacementBuildingFloors.has(bfKey)) {
+        perPlacementBuildingFloors.set(bfKey, {
+          date,
+          shiftCode,
+          uid,
+          name: cleanerName,
+          buildingId: bBucket.id,
+          buildingLabel: bBucket.label,
+          floors: new Map()
+        });
+      }
+      perPlacementBuildingFloors.get(bfKey).floors.set(fBucket.id, fBucket.label);
+
+      const bKey = `${date}__${shiftCode}__${uid}`;
+      if (!perPlacementBuildings.has(bKey)) {
+        perPlacementBuildings.set(bKey, {
+          date,
+          shiftCode,
+          uid,
+          name: cleanerName,
+          buildings: new Map()
+        });
+      }
+      perPlacementBuildings.get(bKey).buildings.set(bBucket.id, bBucket.label);
+    }
+  }
+
+  // Ringkas catatan lintas lantai per gedung & lookup untuk penanda nama cleaner
+  const multiFloorByBuilding = new Map(); // bId -> Map(uid -> { uid, name, shifts: Set, floors: Set, count })
+  const multiFloorLookup = new Map(); // `${bId}__${shiftCode}__${uid}` -> floorLabels[]
+
+  for (const entry of perPlacementBuildingFloors.values()) {
+    if (entry.floors.size <= 1) continue;
+    const floorLabels = [...entry.floors.values()];
+    const lkKey = `${entry.buildingId}__${entry.shiftCode}__${entry.uid}`;
+    if (!multiFloorLookup.has(lkKey)) {
+      multiFloorLookup.set(lkKey, new Set());
+    }
+    floorLabels.forEach((fl) => multiFloorLookup.get(lkKey).add(fl));
+
+    if (!multiFloorByBuilding.has(entry.buildingId)) {
+      multiFloorByBuilding.set(entry.buildingId, new Map());
+    }
+    const bNotesMap = multiFloorByBuilding.get(entry.buildingId);
+    if (!bNotesMap.has(entry.uid)) {
+      bNotesMap.set(entry.uid, {
+        uid: entry.uid,
+        name: entry.name,
+        shifts: new Set(),
+        floors: new Set(),
+        occurrences: 0
+      });
+    }
+    const item = bNotesMap.get(entry.uid);
+    item.shifts.add(entry.shiftCode);
+    floorLabels.forEach((fl) => item.floors.add(fl));
+    item.occurrences += 1;
+  }
+
+  const multiBuildingNotesMap = new Map();
+  for (const entry of perPlacementBuildings.values()) {
+    if (entry.buildings.size <= 1) continue;
+    const bLabels = [...entry.buildings.values()];
+    if (!multiBuildingNotesMap.has(entry.uid)) {
+      multiBuildingNotesMap.set(entry.uid, {
+        uid: entry.uid,
+        name: entry.name,
+        shifts: new Set(),
+        buildings: new Set(),
+        occurrences: 0
+      });
+    }
+    const item = multiBuildingNotesMap.get(entry.uid);
+    item.shifts.add(entry.shiftCode);
+    bLabels.forEach((bl) => item.buildings.add(bl));
+    item.occurrences += 1;
+  }
+  const multiBuildingNotes = [...multiBuildingNotesMap.values()]
+    .map((n) => ({
+      uid: n.uid,
+      name: n.name,
+      shifts: [...n.shifts],
+      buildings: [...n.buildings],
+      occurrences: n.occurrences
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name, 'id'));
+
+  function finalizeBucket(bucket, parentBuildingId = null) {
+    const shiftCounts = {};
+    const cleanersByShift = {};
+    const cleanerDetailsByShift = {};
+    for (const code of shiftCodes) {
+      shiftCounts[code] = bucket.shiftPersonKeys[code]?.size || 0;
+      const entries = [...(bucket.cleanersByShift[code]?.entries() || [])].sort((a, b) =>
+        a[1].localeCompare(b[1], 'id')
+      );
+      cleanersByShift[code] = entries.map(([, name]) => name);
+      cleanerDetailsByShift[code] = entries.map(([uid, name]) => {
+        const mfSet = parentBuildingId
+          ? multiFloorLookup.get(`${parentBuildingId}__${code}__${uid}`)
+          : null;
+        const mfFloors = mfSet ? [...mfSet] : [];
+        return {
+          uid,
+          name,
+          isMultiFloor: mfFloors.length > 1,
+          floorCount: mfFloors.length,
+          floorsText: mfFloors.join(', ')
+        };
+      });
+    }
+    const totalPersonShifts = bucket.personShiftKeys.size;
+    const activeDays = bucket.activeDates.size;
+    const avgPerDay = activeDays > 0 ? Number((totalPersonShifts / activeDays).toFixed(1)) : 0;
+    const monthlyCounts = bucket.monthlyPersonKeys.map((s) => s.size);
+
+    return {
+      id: bucket.id,
+      label: bucket.label,
+      order: bucket.order,
+      totalUnitsCount: bucket.totalUnits.size,
+      coveredUnitsCount: bucket.coveredUnits.size,
+      uniqueCleanersCount: bucket.uniqueCleaners.size,
+      activeDays,
+      totalPersonShifts,
+      avgPerDay,
+      shiftCounts,
+      cleanersByShift,
+      cleanerDetailsByShift,
+      monthlyCounts
+    };
+  }
+
+  const buildings = [...buildingMap.values()]
+    .sort((a, b) => a.order - b.order || a.label.localeCompare(b.label, 'id'))
+    .map((b) => {
+      const notesMap = multiFloorByBuilding.get(b.id);
+      const multiFloorNotes = notesMap
+        ? [...notesMap.values()]
+            .map((n) => ({
+              uid: n.uid,
+              name: n.name,
+              shifts: [...n.shifts],
+              floors: [...n.floors],
+              occurrences: n.occurrences
+            }))
+            .sort((a, b2) => a.name.localeCompare(b2.name, 'id'))
+        : [];
+      return {
+        ...finalizeBucket(b, b.id),
+        multiFloorNotes,
+        floors: [...b.floors.values()]
+          .sort((a, f2) => a.order - f2.order || a.label.localeCompare(f2.label, 'id'))
+          .map((f) => finalizeBucket(f, b.id))
+      };
+    });
+
+  return {
+    shifts: shiftCodes.map((code) => ({ code, label: shiftLabelMap.get(code) || `Shift ${code}` })),
+    totals: finalizeBucket(overall),
+    multiBuildingNotes,
+    buildings
+  };
+}
+
+export function formatBuildingFloorRecapWhatsApp({
+  periodLabel = '',
+  recap = null,
+  periodMode = 'daily'
+} = {}) {
+  if (!recap) return '';
+  const shifts = recap.shifts || [];
+  const shiftSummary = (counts) =>
+    shifts.map((s) => `${s.code}: ${counts?.[s.code] || 0}`).join(' | ');
+
+  const lines = [
+    `*REKAP PENEMPATAN CLEANER PER GEDUNG & LANTAI*`,
+    `Periode: ${periodLabel || '-'}`,
+    `Total Keseluruhan: *${
+      periodMode === 'daily' ? recap.totals.uniqueCleanersCount : recap.totals.totalPersonShifts
+    }* (${shiftSummary(recap.totals.shiftCounts)})`,
+    ''
+  ];
+
+  for (const b of recap.buildings || []) {
+    const bVal = periodMode === 'daily' ? b.uniqueCleanersCount : b.totalPersonShifts;
+    lines.push(`*${b.label}* — ${bVal} (${shiftSummary(b.shiftCounts)})`);
+    for (const f of b.floors || []) {
+      const fVal = periodMode === 'daily' ? f.uniqueCleanersCount : f.totalPersonShifts;
+      if (fVal === 0 && f.totalUnitsCount === 0) continue;
+      const suffix =
+        periodMode === 'daily'
+          ? `Unik: ${f.uniqueCleanersCount}`
+          : `Total: ${f.totalPersonShifts} | Rata2/hr: ${f.avgPerDay}`;
+      lines.push(`  • ${f.label}: ${shiftSummary(f.shiftCounts)} (${suffix})`);
+    }
+    if ((b.multiFloorNotes || []).length > 0) {
+      const noteItems = b.multiFloorNotes
+        .map((n) => `${n.name} (${n.floors.join(', ')})`)
+        .join('; ');
+      lines.push(`  _Catatan lintas lantai (${b.multiFloorNotes.length} org): ${noteItems}_`);
+    }
+    lines.push('');
+  }
+
+  if ((recap.multiBuildingNotes || []).length > 0) {
+    const mbItems = recap.multiBuildingNotes
+      .map((n) => `${n.name} (${n.buildings.join(', ')})`)
+      .join('; ');
+    lines.push(`_Catatan lintas gedung (${recap.multiBuildingNotes.length} org): ${mbItems}_`);
+  }
+
+  return lines.join('\n').trim();
+}
+
+export function buildBuildingFloorRecapCsvRows({ recap = null, periodMode = 'daily' } = {}) {
+  if (!recap) return [];
+  const shifts = recap.shifts || [];
+  const monthCols =
+    periodMode === 'yearly'
+      ? ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des']
+      : [];
+
+  const header = [
+    'Gedung',
+    'Lantai',
+    ...shifts.map((s) => `Shift ${s.label} (${s.code})`),
+    periodMode === 'daily' ? 'Cleaner Unik' : 'Total Penugasan (Person-Shift)',
+    ...(periodMode !== 'daily' ? ['Cleaner Unik', 'Hari Aktif', 'Rata-rata/Hari'] : []),
+    'Ruangan Ter-cover',
+    'Total Ruangan',
+    'Catatan Lintas Lantai (Gedung)',
+    ...monthCols
+  ];
+
+  const rows = [header];
+  for (const b of recap.buildings || []) {
+    const mfNote = (b.multiFloorNotes || [])
+      .map((n) => `${n.name} (${n.floors.join(', ')})`)
+      .join('; ');
+    for (const f of b.floors || []) {
+      rows.push([
+        b.label,
+        f.label,
+        ...shifts.map((s) => f.shiftCounts?.[s.code] || 0),
+        periodMode === 'daily' ? f.uniqueCleanersCount : f.totalPersonShifts,
+        ...(periodMode !== 'daily' ? [f.uniqueCleanersCount, f.activeDays, f.avgPerDay] : []),
+        f.coveredUnitsCount,
+        f.totalUnitsCount,
+        mfNote,
+        ...(periodMode === 'yearly' ? f.monthlyCounts || [] : [])
+      ]);
+    }
+  }
+  return rows;
 }
 
 export async function getAllCleanerPlacements() {

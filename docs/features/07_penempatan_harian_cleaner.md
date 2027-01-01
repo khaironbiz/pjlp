@@ -2,7 +2,7 @@
 
 Dokumen ini mendokumentasikan spesifikasi bisnis, alur kerja, skema data Firestore, aturan keamanan, standar UX **Mobile-First**, serta rencana implementasi untuk modul **Penempatan Tugas Harian Cleaner (`cleaner_placements`)**.
 
-> **Status Dokumen**: Terimplementasi & Terverifikasi (`npm test` 19/19 lulus, `npm run build` sukses dengan lazy-chunk `CleanerPlacementView`).
+> **Status Dokumen**: Terimplementasi & Terverifikasi (`npm test` 20/20 lulus, `npm run build` sukses dengan lazy-chunk `CleanerPlacementView` termasuk Rekap Gedung & Lantai).
 
 ---
 
@@ -131,9 +131,13 @@ Komponen & aksi utama:
 4. **Antrean Pengajuan Cleaner (`proposed`)**:
    - Daftar kartu mobile-first menampilkan nama Cleaner, daftar ruangan yang diajukan (beserta penanda bila ada ruangan tambahan di luar penugasan awal), catatan Cleaner, dan **status laporan kebersihan yang sudah dikirim** pada ruangan tersebut.
    - Tombol aksi: **Setujui**, **Ubah & Setujui** (khusus Manajemen/Admin), dan **Tolak** (dialog SweetAlert2 dengan input alasan wajib).
-5. **Daftar Penempatan Harian (2 Mode Tampilan)**:
+5. **Daftar Penempatan Harian & Rekap Gedung/Lantai (3 Mode Tampilan)**:
    - **Per Petugas**: Menampilkan nama Cleaner (dengan badge `★ Terjadwal` bila ada di roster), **jumlah ruangan (beban kerja)**, daftar ruangan + status laporan masing-masing, status penempatan, dan aksi Edit/Review/Hapus.
    - **Per Ruangan**: Menampilkan setiap ruangan beserta daftar Cleaner yang bertugas (memudahkan identifikasi ruangan dengan >1 Cleaner maupun ruangan kosong) serta status laporan kebersihan.
+   - **Rekap Gedung & Lantai (`CleanerBuildingRecapSection.svelte`)**:
+     - Mendukung 3 periode: **Harian**, **Bulanan**, dan **Tahunan** (dengan rincian 12 bulan Jan–Des).
+     - Menampilkan jumlah Cleaner per **Gedung** dan per **Lantai** lengkap dengan rincian per shift (**Pagi / Sore / Malam** sesuai jadwal shift role `cleaner`), deduplikasi Cleaner multi-ruangan, **penanda & catatan otomatis Cleaner lintas lantai / lintas gedung** (agar total unik gedung tetap transparan saat 1 Cleaner bertugas di >1 lantai), filter Gedung, tombol **Unduh CSV (UTF-8 BOM)**, dan **Salin Rekap WA**.
+     - Strip ringkas **Sebaran Cleaner per Gedung (P / S / M)** juga langsung tampil di bagian atas tampilan harian.
    - Tampilan responsif: **card list vertikal di mobile (`md:hidden`)** dan **tabel di desktop (`hidden md:block`)**.
 
 ### 4.3. Sisi Supervisor di `CleanerHistoryView.svelte`
@@ -267,7 +271,8 @@ Seluruh komponen baru wajib mematuhi standar Mobile-First proyek PJLP:
 | 1 | **Baru** | `tests/cleanerPlacementService.test.js` | Unit test Vitest: validasi payload, alur status (`assigned`/`proposed`/`approved`/`rejected`), skenario backup tambahan ruangan, salin dari kemarin, dan kalkulasi ruangan kosong / coverage |
 | 2 | **Edit** | [firestore.rules](file:///c:/xampp/htdocs/rspon/pjlp/firestore.rules) & [firestore.indexes.json](file:///c:/xampp/htdocs/rspon/pjlp/firestore.indexes.json) | Menambahkan aturan keamanan dan indeks komposit `cleaner_placements` |
 | 3 | **Baru** | `src/components/CleanerPlacementPickerModal.svelte` | Modal multi-pilih ruangan mobile-first (search, filter Gedung/Lantai, chip terpilih, tombol *Pakai Ruangan Terakhir*, penanda ruangan tambahan/backup) |
-| 3 | **Baru** | `src/views/CleanerPlacementView.svelte` | Halaman operasional Manajemen/Admin/Supervisor: KPI harian, panel ruangan kosong, antrean pengajuan, form penugasan, tombol *Salin Kemarin*, daftar Per Petugas & Per Ruangan, dan *Salin Rekap WA* |
+| 3 | **Baru** | `src/components/CleanerBuildingRecapSection.svelte` | Rekap jumlah Cleaner per Gedung & per Lantai (Harian, Bulanan, Tahunan) lengkap dengan rincian shift P/S/M, ekspor CSV, dan salin WA |
+| 3 | **Baru** | `src/views/CleanerPlacementView.svelte` | Halaman operasional Manajemen/Admin/Supervisor: KPI harian, strip sebaran Gedung, panel ruangan kosong, antrean pengajuan, form penugasan, tombol *Salin Kemarin*, daftar Per Petugas, Per Ruangan, Rekap Gedung & Lantai, dan *Salin Rekap WA* |
 | 4 | **Edit** | [MyRosterSection.svelte](file:///c:/xampp/htdocs/rspon/pjlp/src/views/roster/MyRosterSection.svelte) | Menambahkan kartu **"Penempatan Saya Hari Ini"** otomatis setelah konfirmasi hadir (atau pada Jadwal Hari Ini khusus role `cleaner`) |
 | 4 | **Edit** | [CleanerFormView.svelte](file:///c:/xampp/htdocs/rspon/pjlp/src/views/CleanerFormView.svelte) | Menampilkan shortcut **"Ruangan Tugas Hari Ini"** (termasuk status `proposed`) + progres checklist per ruangan + tombol ajukan/tambah ruangan |
 | 4 | **Edit** | [CleanerHistoryView.svelte](file:///c:/xampp/htdocs/rspon/pjlp/src/views/CleanerHistoryView.svelte) | Menampilkan info penempatan pada laporan Cleaner serta tombol/opsi **Setujui Penempatan** langsung oleh Supervisor/Manajemen setelah melihat hasil laporan |

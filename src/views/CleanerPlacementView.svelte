@@ -1,6 +1,8 @@
 <script>
   import { untrack } from 'svelte';
+  import CleanerBuildingRecapSection from '../components/CleanerBuildingRecapSection.svelte';
   import CleanerPlacementPickerModal from '../components/CleanerPlacementPickerModal.svelte';
+  import { getDynamicLocationConfig } from '../data/defaultUnits.js';
   import {
     DEFAULT_ROLE_SHIFT_LIST,
     getRoleShiftSchedules,
@@ -10,6 +12,7 @@
   import { userHasAnyRole } from '../services/authService.js';
   import {
     assignCleanerPlacement,
+    computeBuildingFloorRecap,
     computePlacementCoverage,
     copyPlacementsFromDate,
     deleteCleanerPlacement,
@@ -48,11 +51,12 @@
 
   let selectedDate = $state(untrack(() => initialDate || todayISO));
   let selectedShift = $state(untrack(() => initialShift || 'P'));
-  let viewMode = $state('by-cleaner'); // 'by-cleaner' | 'by-room'
+  let viewMode = $state('by-cleaner'); // 'by-cleaner' | 'by-room' | 'by-building'
   let searchQuery = $state('');
 
   let shiftsCfg = $state(DEFAULT_ROLE_SHIFT_LIST);
   let placements = $state([]);
+  let dayAllShiftPlacements = $state([]);
   let cleanerReports = $state([]);
   let scheduledCleaners = $state([]);
   let loading = $state(true);
@@ -91,6 +95,15 @@
       activeUnits,
       cleanerReports,
       scheduledCleaners
+    })
+  );
+
+  let dailyBuildingRecap = $derived(
+    computeBuildingFloorRecap({
+      placements: dayAllShiftPlacements,
+      activeUnits,
+      locationConfig: getDynamicLocationConfig(),
+      shiftsCfg
     })
   );
 
@@ -142,9 +155,9 @@
     loading = true;
     try {
       const [yearStr, monthStr] = selectedDate.split('-');
-      const [allRoleScheds, datePlacements, rosterDoc, monthReports] = await Promise.all([
+      const [allRoleScheds, allDayPlacements, rosterDoc, monthReports] = await Promise.all([
         getRoleShiftSchedules().catch(() => ({})),
-        getCleanerPlacementsByDate(selectedDate, selectedShift),
+        getCleanerPlacementsByDate(selectedDate, null),
         getRosterByDate(selectedDate, 'cleaner').catch(() => null),
         queryCleanerReports({
           year: Number(yearStr),
@@ -157,7 +170,10 @@
         selectedShift = shiftsCfg[0].code;
       }
 
-      placements = datePlacements || [];
+      dayAllShiftPlacements = allDayPlacements || [];
+      placements = dayAllShiftPlacements.filter(
+        (p) => String(p.shiftCode || '').toUpperCase() === selectedShift
+      );
       scheduledCleaners = normalizeShiftSlots(rosterDoc?.shifts?.[selectedShift]);
       cleanerReports = (monthReports || []).filter(
         (r) => r.date === selectedDate && String(r.shiftCode || '').toUpperCase() === selectedShift
@@ -582,6 +598,40 @@
     </div>
   </div>
 
+  <!-- Strip Ringkas Jumlah Cleaner per Gedung (P / S / M) -->
+  {#if !loading && dailyBuildingRecap.buildings.length > 0}
+    <div class="card p-3 bg-slate-50/70 border-slate-200 space-y-2">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <span class="text-xs font-bold text-slate-700">
+          Sebaran Cleaner per Gedung ({formatDateID(selectedDate)})
+        </span>
+        <button
+          type="button"
+          onclick={() => (viewMode = 'by-building')}
+          class="text-xs font-semibold text-teal-700 hover:underline touch-manipulation"
+        >
+          Lihat Rekap Lantai (Harian / Bulanan / Tahunan) →
+        </button>
+      </div>
+      <div class="flex gap-2 overflow-x-auto flex-nowrap sm:flex-wrap pb-0.5">
+        {#each dailyBuildingRecap.buildings as b (b.id)}
+          <button
+            type="button"
+            onclick={() => (viewMode = 'by-building')}
+            class="shrink-0 rounded-xl bg-white border border-slate-200 hover:border-teal-300 px-3 py-2 text-left transition-colors touch-manipulation"
+          >
+            <div class="text-xs font-bold text-slate-800">
+              {b.label}: <span class="text-teal-700">{b.uniqueCleanersCount}</span>
+            </div>
+            <div class="text-[10px] text-slate-500 mt-0.5">
+              {dailyBuildingRecap.shifts.map((s) => `${s.code}: ${b.shiftCounts[s.code] || 0}`).join(' | ')}
+            </div>
+          </button>
+        {/each}
+      </div>
+    </div>
+  {/if}
+
   {#if loading}
     <div class="card p-8 text-center text-sm text-slate-500 bg-white">
       Memuat data penempatan Cleaner...
@@ -729,6 +779,15 @@
               : 'bg-slate-100 text-slate-700 hover:bg-slate-200'}"
           >
             Per Ruangan ({filteredRoomRows.length})
+          </button>
+          <button
+            type="button"
+            onclick={() => (viewMode = 'by-building')}
+            class="whitespace-nowrap shrink-0 touch-manipulation rounded-lg px-3 py-2 text-xs font-semibold transition-colors {viewMode === 'by-building'
+              ? 'bg-teal-700 text-white'
+              : 'bg-slate-100 text-slate-700 hover:bg-slate-200'}"
+          >
+            Rekap Gedung &amp; Lantai
           </button>
         </div>
         <div class="text-xs text-slate-500">
@@ -903,6 +962,13 @@
             </table>
           </div>
         {/if}
+      {:else if viewMode === 'by-building'}
+        <CleanerBuildingRecapSection
+          {activeUnits}
+          {shiftsCfg}
+          initialDate={selectedDate}
+          {callbacks}
+        />
       {:else}
         <!-- Mode Per Ruangan -->
         <div class="space-y-2 md:hidden">
